@@ -1,0 +1,22 @@
+# Android / Gradle
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+
+# .NET / WinUI
+[Bb]in/
+[Oo]bj/
+.vs/
+*.user
+*.suo
+
+# Local tooling and secrets
+.idea/
+.DS_Store
+*.keystore
+*.jks
+*.pfx
+*.p12
+appsettings.Development.json
