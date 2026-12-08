@@ -131,8 +131,14 @@ class MainActivity : ComponentActivity() {
                         com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(this).startScan()
                             .addOnSuccessListener { result ->
                                 val raw=result.rawValue.orEmpty()
-                                if(raw.matches(Regex("airbridge:v1:[0-9]{8}"))) pairingCode=raw.takeLast(8)
-                                else status="Invalid AirBridge QR code"
+                                when {
+                                    raw.matches(Regex("airbridge:v2:[A-Za-z0-9+/]{43}=")) -> {
+                                        val token = android.util.Base64.decode(raw.substringAfter("airbridge:v2:"), android.util.Base64.NO_WRAP)
+                                        savePairingSecret(byteArrayOf(PairingStore.QR_MARKER) + token)
+                                    }
+                                    raw.matches(Regex("airbridge:v1:[0-9]{8}")) -> pairingCode = raw.takeLast(8)
+                                    else -> status = "Invalid AirBridge QR code"
+                                }
                             }.addOnFailureListener { status="Scanner unavailable. Enter the code manually." }
                     },
                     clipboardReceive = clipboardReceive,
@@ -182,12 +188,15 @@ class MainActivity : ComponentActivity() {
             status = "Enter the 8-digit code shown in Windows."
             return
         }
-        val secret = normalized.toByteArray(Charsets.US_ASCII)
+        savePairingSecret(normalized.toByteArray(Charsets.US_ASCII))
+    }
+
+    private fun savePairingSecret(secret: ByteArray) {
         getSharedPreferences("airbridge",0).edit().remove("auto_folder").apply()
         PairingStore.save(this, secret)
         paired = true
         pairingCode = ""
-        status = "Pairing code saved securely. Start background discovery to connect."
+        status = "Pairing details saved. Start background discovery in Settings to connect."
         if (getSharedPreferences("airbridge", MODE_PRIVATE).getBoolean("background_enabled", false)) {
             stopService(Intent(this, AirBridgeService::class.java))
             startServiceNow()
@@ -398,7 +407,7 @@ private fun AirBridgeHome(
             if (!paired) {
                 AirBridgeCard {
                     Text("Connect to your Windows PC", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text("Keep both devices on the same Wi-Fi. Enter the one-time code shown in AirBridge for Windows.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    Text("Keep both devices on the same Wi-Fi. Scan the one-time QR code or use a temporary manual code from Windows.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                     OutlinedTextField(
                         value = pairingCode,
                         onValueChange = onPairingCodeChange,

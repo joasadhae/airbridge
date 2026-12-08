@@ -1,4 +1,5 @@
 global using System.IO;
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -93,7 +94,12 @@ internal static class Program
     private static volatile bool autoReceive;
     private static volatile bool nearby;
     private static bool exitRequested;
+    private static readonly object pairingGate = new();
     private static byte[] pairingSecret = [];
+    private static byte[]? qrSecret;
+    private static byte[]? manualSecret;
+    private static long enrollmentDeadline;
+    private static readonly SemaphoreSlim pairingSlots = new(8);
     private static int pairingGeneration;
     private static int failedPairingAttempts;
     private static volatile bool clipboardSync;
@@ -164,7 +170,7 @@ internal static class Program
         if (!first) return;
         EnableStartup();
         Directory.CreateDirectory(receiveFolder);
-        pairingSecret = PairingStore.LoadOrCreateSecret();
+        pairingSecret = PairingStore.LoadPairedKey() ?? [];
         ApplicationConfiguration.Initialize();
 
         UpdatePairingStatus();
@@ -256,17 +262,21 @@ internal static class Program
             e.Handled=true;
         };
         void Reset(){
-            if(MessageBox.Show(window,"Disconnect this phone and generate a new pairing code?","Reset pairing",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
+            if(MessageBox.Show(window,"Disconnect this phone and reset pairing?","Reset pairing",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
             autoReceive=false;
             view.Automatic.IsChecked=false;
-            PairingStore.Reset();
-            pairingSecret=PairingStore.LoadOrCreateSecret();
-            Interlocked.Increment(ref pairingGeneration);
+            lock (pairingGate)
+            {
+                PairingStore.Reset();
+                pairingSecret = [];
+                CloseEnrollment();
+                Interlocked.Increment(ref pairingGeneration);
+            }
             ClearSendQueue();
             DiscardSavedReceive();
             activePeer?.Dispose();
             UpdatePairingStatus();
-            SetStatus("Pairing reset. Enter the new code on Android.");
+            SetStatus("Pairing reset. Open Pairing to connect your phone.");
         }
         view.Reset.Click+=(_,_)=>Reset();
         void RefreshDashboard(){
@@ -275,7 +285,9 @@ internal static class Program
             view.Nearby.Text="Bluetooth presence   ·   "+bleStatus;
             view.Code.Text=pairingStatus;
             view.Hint.Text=pairingInstructions;
-            view.Qr.Visibility=PairingStore.IsPaired?System.Windows.Visibility.Collapsed:System.Windows.Visibility.Visible;
+            var enrollmentControls = pairingSecret.Length == 32 ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
+            view.Qr.Visibility = enrollmentControls;
+            view.ManualCode.Visibility = enrollmentControls;
             view.PauseSend.Visibility = canPauseSend ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
             view.PauseSend.Content = sendPaused ? "Resume sending" : "Pause sending";
             view.Active.Visibility=transferActive?System.Windows.Visibility.Visible:System.Windows.Visibility.Collapsed;
@@ -307,7 +319,12 @@ internal static class Program
             ClearSendQueue();
             UpdateQueue();
         };
-        poll.Tick += (_, _) => { UpdateQueue(); ExpireSavedReceive(); };
+        poll.Tick += (_, _) =>
+        {
+            UpdateQueue();
+            ExpireSavedReceive();
+            if (ExpireEnrollment()) UpdatePairingStatus();
+        };
         UpdateQueue();
         view.Clear.Click+=(_,_)=>{recent.Clear();SaveHistory();};
         view.History.AddHandler(System.Windows.Controls.Button.ClickEvent,new System.Windows.RoutedEventHandler((_,e)=>{
@@ -323,8 +340,28 @@ internal static class Program
                 refreshUi=RefreshDashboard;
         UpdatePairingStatus();
         RefreshDashboard();
+        view.ManualCode.Click += (_, _) =>
+        {
+            lock (pairingGate)
+            {
+                if (pairingSecret.Length == 32) return;
+                CloseEnrollment();
+                manualSecret = Encoding.ASCII.GetBytes(RandomNumberGenerator.GetInt32(100_000_000).ToString("D8"));
+                enrollmentDeadline = Environment.TickCount64 + 120_000;
+            }
+            UpdatePairingStatus();
+        };
         view.Qr.Click += (_,_)=>{
-            using var data=QRCoder.QRCodeGenerator.GenerateQrCode("airbridge:v1:"+Encoding.ASCII.GetString(pairingSecret),QRCoder.QRCodeGenerator.ECCLevel.M);
+            byte[] ticket;
+            lock (pairingGate)
+            {
+                if (pairingSecret.Length == 32) return;
+                CloseEnrollment();
+                qrSecret = ticket = RandomNumberGenerator.GetBytes(32);
+                enrollmentDeadline = Environment.TickCount64 + 120_000;
+            }
+            UpdatePairingStatus();
+            using var data=QRCoder.QRCodeGenerator.GenerateQrCode("airbridge:v2:"+Convert.ToBase64String(ticket),QRCoder.QRCodeGenerator.ECCLevel.M);
             using var png=new QRCoder.PngByteQRCode(data);
             using var stream=new MemoryStream(png.GetGraphic(8));
             using var bitmap=Image.FromStream(stream);
@@ -475,6 +512,13 @@ internal static class Program
 
     private static async void OnConnectionReceived(StreamSocketListener sender, StreamSocketListenerConnectionReceivedEventArgs args)
     {
+        if (!pairingSlots.Wait(0))
+        {
+            args.Socket.Dispose();
+            return;
+        }
+        var slotHeld = true;
+        using var handshakeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         bool ownsSession = false;
         var generation = Volatile.Read(ref pairingGeneration);
@@ -483,7 +527,7 @@ internal static class Program
             SetStatus("Android TCP connected; waiting for pairing hello…");
             using var reader = new FrameReader(args.Socket.InputStream);
             using var writer = new DataWriter(args.Socket.OutputStream);
-            var hello = await reader.ReadLineAsync();
+            var hello = await reader.ReadLineAsync(handshakeTimeout.Token);
             if (hello is null) return;
             SetStatus("Android hello received; checking pairing…");
             SetStatus("Android connected; checking pairing code…");
@@ -492,32 +536,61 @@ internal static class Program
                 throw new InvalidDataException("Pairing handshake required");
             var clientNonce = Convert.FromBase64String(helloJson.RootElement.GetProperty("nonce").GetString() ?? "");
             if (clientNonce.Length != 32) throw new InvalidDataException("Invalid client nonce");
+            byte[]? secret;
+            bool enrolled;
+            lock (pairingGate)
+            {
+                enrolled = pairingSecret.Length == 32;
+                var qr = helloJson.RootElement.TryGetProperty("enrollment", out var mode) && mode.GetString() == "qr";
+                secret = enrolled ? pairingSecret
+                    : Environment.TickCount64 < enrollmentDeadline ? (qr ? qrSecret : manualSecret) : null;
+            }
+            if (secret is null)
+            {
+                await WriteLineAsync(writer, JsonSerializer.Serialize(new { type = "pair_rejected" }));
+                return;
+            }
             var serverNonce = RandomNumberGenerator.GetBytes(32);
             await WriteLineAsync(writer, JsonSerializer.Serialize(new { type = "challenge", nonce = Convert.ToBase64String(serverNonce) }));
-            var auth = await reader.ReadLineAsync() ?? throw new InvalidDataException("Missing pairing proof");
+            var auth = await reader.ReadLineAsync(handshakeTimeout.Token) ?? throw new InvalidDataException("Missing pairing proof");
             using var authJson = JsonDocument.Parse(auth);
             if (authJson.RootElement.GetProperty("type").GetString() != "pair_proof")
                 throw new InvalidDataException("Invalid pairing proof message");
             var suppliedProof = Convert.FromBase64String(authJson.RootElement.GetProperty("proof").GetString() ?? "");
-            var wasPaired = PairingStore.IsPaired;
-            var expectedProof = Hmac(pairingSecret, Combine(Encoding.UTF8.GetBytes("AirBridge/client-proof/v1"), clientNonce, serverNonce));
+            var expectedProof = Hmac(secret, Combine(Encoding.UTF8.GetBytes("AirBridge/client-proof/v1"), clientNonce, serverNonce));
             if (!CryptographicOperations.FixedTimeEquals(suppliedProof, expectedProof))
             {
-                if (!wasPaired && ++failedPairingAttempts >= 5)
+                lock (pairingGate)
                 {
-                    autoReceive=false;
-            PairingStore.Reset();
-                    pairingSecret = PairingStore.LoadOrCreateSecret();
-                    failedPairingAttempts = 0;
-                    UpdatePairingStatus();
-                    SetStatus("Five wrong codes; pairing code rotated. Enter the new code on Android.");
+                    if (!enrolled && (ReferenceEquals(secret, manualSecret) || ReferenceEquals(secret, qrSecret)) &&
+                        ++failedPairingAttempts >= 5) CloseEnrollment();
                 }
-                else SetStatus("Pairing rejected. Check the 8-digit code on Android.");
+                UpdatePairingStatus();
                 await Task.Delay(500);
                 await WriteLineAsync(writer, JsonSerializer.Serialize(new { type = "pair_rejected" }));
                 return;
             }
-            if (generation != Volatile.Read(ref pairingGeneration)) return;
+
+            byte[]? newKey = null;
+            lock (pairingGate)
+            {
+                if (generation != Volatile.Read(ref pairingGeneration)) return;
+                if (enrolled)
+                {
+                    if (!ReferenceEquals(secret, pairingSecret)) return;
+                }
+                else
+                {
+                    if (pairingSecret.Length != 0 || Environment.TickCount64 >= enrollmentDeadline ||
+                        !(ReferenceEquals(secret, qrSecret) || ReferenceEquals(secret, manualSecret))) return;
+                    newKey = RandomNumberGenerator.GetBytes(32);
+                    PairingStore.MarkPaired(newKey);
+                    pairingSecret = newKey;
+                    CloseEnrollment();
+                }
+            }
+            pairingSlots.Release();
+            slotHeld = false;
             StreamSocket? previousPeer;
             Task previousFinished;
             lock (peerGate)
@@ -535,16 +608,11 @@ internal static class Program
                 ownsSession = true;
             }
 
-            failedPairingAttempts = 0;
-            var serverProof = Hmac(pairingSecret, Combine(Encoding.UTF8.GetBytes("AirBridge/server-proof/v1"), clientNonce, serverNonce));
+            var serverProof = Hmac(secret, Combine(Encoding.UTF8.GetBytes("AirBridge/server-proof/v1"), clientNonce, serverNonce));
             await WriteLineAsync(writer, JsonSerializer.Serialize(new { type = "pair_ok", proof = Convert.ToBase64String(serverProof) }));
-            var sessionKey = Hmac(pairingSecret, Combine(Encoding.UTF8.GetBytes("AirBridge/session-key/v1"), clientNonce, serverNonce));
-            if (!wasPaired)
-            {
-                var pairedKey = RandomNumberGenerator.GetBytes(32);
-                await WriteEncryptedAsync(writer, sessionKey, JsonSerializer.Serialize(new { type = "pair_key", key = Convert.ToBase64String(pairedKey) }));
-                PairingStore.MarkPaired(pairedKey);
-            }
+            var sessionKey = Hmac(secret, Combine(Encoding.UTF8.GetBytes("AirBridge/session-key/v1"), clientNonce, serverNonce));
+            if (newKey is not null)
+                await WriteEncryptedAsync(writer, sessionKey, JsonSerializer.Serialize(new { type = "pair_key", key = Convert.ToBase64String(newKey) }));
             UpdatePairingStatus();
             SetStatus($"Connected to Android\nAuthenticated, encrypted session\nBLE peer: {(nearby ? "nearby" : "not detected")}");
             while (true)
@@ -633,6 +701,7 @@ internal static class Program
                         activePeerFinished = null;
                     }
                 }
+                if (slotHeld) pairingSlots.Release();
                 finished.TrySetResult();
             }
         }
@@ -668,6 +737,31 @@ internal static class Program
         await WriteLineAsync(writer, JsonSerializer.Serialize(new { type = "secure", data = Convert.ToBase64String(Combine(nonce, ciphertext, tag)) }));
     }
 
+    private static async Task WriteCompactChunkAsync(DataWriter writer, byte[] key, byte[] context, int sequence, byte[] source, int count)
+    {
+        var plaintext = new byte[4 + count];
+        BinaryPrimitives.WriteInt32BigEndian(plaintext, sequence);
+        source.AsSpan(0, count).CopyTo(plaintext.AsSpan(4));
+        var frame = new byte[12 + plaintext.Length + 16];
+        RandomNumberGenerator.Fill(frame.AsSpan(0, 12));
+        using var aes = new AesGcm(key, 16);
+        aes.Encrypt(frame.AsSpan(0, 12), plaintext, frame.AsSpan(12, plaintext.Length), frame.AsSpan(12 + plaintext.Length, 16), context);
+        await WriteLineAsync(writer, "!" + Convert.ToBase64String(frame));
+    }
+
+    private static ReadOnlyMemory<byte> ReadCompactChunk(string line, byte[] key, byte[] context, int sequence, int chunkSize)
+    {
+        var frame = Convert.FromBase64String(line[1..]);
+        if (frame.Length < 33 || frame.Length > chunkSize + 32)
+            throw new InvalidDataException("Invalid compact chunk length");
+        var plaintext = new byte[frame.Length - 28];
+        using var aes = new AesGcm(key, 16);
+        aes.Decrypt(frame.AsSpan(0, 12), frame.AsSpan(12, plaintext.Length), frame.AsSpan(frame.Length - 16), plaintext, context);
+        if (BinaryPrimitives.ReadInt32BigEndian(plaintext) != sequence)
+            throw new InvalidDataException("File chunk sequence is invalid");
+        return plaintext.AsMemory(4);
+    }
+
     private sealed record ReceiveCheckpoint(string Identity, string Path, DateTime Until, string Id, string Destination, bool Overwrite);
     private static ReceiveCheckpoint? savedReceive;
 
@@ -696,6 +790,8 @@ internal static class Program
         var name = Path.GetFileName(offer.GetProperty("name").GetString() ?? "file");
         var size = offer.GetProperty("size").GetInt64();
         var chunkSize = ChunkSize(offer);
+        var compactChunks = offer.TryGetProperty("compactChunks", out var compact) && compact.ValueKind == JsonValueKind.True;
+        var chunkContext = Encoding.UTF8.GetBytes($"AirBridge/chunk/v2:{id}");
         var expectedHash = offer.GetProperty("sha256").GetString() ?? "";
         if (!Guid.TryParse(id, out _) || size < 0 || expectedHash.Length != 64)
             throw new InvalidDataException("File offer is invalid");
@@ -757,7 +853,7 @@ internal static class Program
             var prefix = Convert.ToHexString(hash.GetCurrentHash()).ToLowerInvariant();
             try
             {
-                await WriteEncryptedAsync(writer, key, JsonSerializer.Serialize(new { version = 1, type = "transfer.accept", id, offset = received, prefix, autoResume = negotiated, maxChunkBytes = chunkSize }));
+                await WriteEncryptedAsync(writer, key, JsonSerializer.Serialize(new { version = 1, type = "transfer.accept", id, offset = received, prefix, autoResume = negotiated, maxChunkBytes = chunkSize, compactChunks }));
             }
             catch (Exception ex) when (checkpoint is not null && IsTransportDisconnect(ex))
             {
@@ -781,19 +877,26 @@ internal static class Program
                     keepPartial = resumable && received > 0;
                     throw new IOException("Android disconnected during file transfer");
                 }
-                var body = DecryptFrame(next, key);
-                using var record = JsonDocument.Parse(body);
-                var root = record.RootElement;
-                if (root.GetProperty("id").GetString() != id) throw new InvalidDataException("File transfer ID changed mid-stream");
-                var type = root.GetProperty("type").GetString();
+                var compactFrame = next.StartsWith('!');
+                if (compactFrame && !compactChunks) throw new InvalidDataException("Compact chunks were not negotiated");
+                using var record = compactFrame ? null : JsonDocument.Parse(DecryptFrame(next, key));
+                var root = record?.RootElement ?? default;
+                if (!compactFrame && root.GetProperty("id").GetString() != id) throw new InvalidDataException("File transfer ID changed mid-stream");
+                var type = compactFrame ? "transfer.chunk" : root.GetProperty("type").GetString();
                 if (type == "transfer.wait" && negotiated) continue;
                 if (type == "transfer.chunk")
                 {
-                    if (root.GetProperty("sequence").GetInt32() != sequence++) throw new InvalidDataException("File chunk sequence is invalid");
-                    var bytes = Convert.FromBase64String(root.GetProperty("data").GetString() ?? "");
-                    if (bytes.Length > chunkSize || received + bytes.Length > size) throw new InvalidDataException("File chunk exceeds the declared size");
+                    ReadOnlyMemory<byte> bytes;
+                    if (compactFrame) bytes = ReadCompactChunk(next, key, chunkContext, sequence, chunkSize);
+                    else
+                    {
+                        if (root.GetProperty("sequence").GetInt32() != sequence) throw new InvalidDataException("File chunk sequence is invalid");
+                        bytes = Convert.FromBase64String(root.GetProperty("data").GetString() ?? "");
+                    }
+                    sequence++;
+                    if (bytes.Length == 0 || bytes.Length > chunkSize || bytes.Length > size - received) throw new InvalidDataException("Invalid file chunk size");
                     await output.WriteAsync(bytes);
-                    hash.AppendData(bytes);
+                    hash.AppendData(bytes.Span);
                     received += bytes.Length;
                     if (Environment.TickCount64 >= nextProgress || received == size)
                     {
@@ -897,11 +1000,13 @@ internal static class Program
         var name = Path.GetFileName(path);
         try
         {
-            await WriteEncryptedAsync(writer, key, JsonSerializer.Serialize(new { version = 1, type = "transfer.offer", id, name, size = info.Length, sha256, resume = true, autoResume = true, resumeOnly = resumeId is not null, maxChunkBytes = TransferChunkSize }));
+            await WriteEncryptedAsync(writer, key, JsonSerializer.Serialize(new { version = 1, type = "transfer.offer", id, name, size = info.Length, sha256, resume = true, autoResume = true, resumeOnly = resumeId is not null, maxChunkBytes = TransferChunkSize, compactChunks = true }));
         }
         catch (Exception ex) when (IsTransportDisconnect(ex)) { throw new OfferDisconnectedException(); }
         var negotiated = false;
         var chunkSize = LegacyChunkSize;
+        var compactChunks = false;
+        var chunkContext = Encoding.UTF8.GetBytes($"AirBridge/chunk/v2:{id}");
         long offset = 0;
         string? prefix = null;
         while (true)
@@ -930,6 +1035,7 @@ internal static class Program
             if (type == "transfer.accept")
             {
                 chunkSize = ChunkSize(root);
+                compactChunks = root.TryGetProperty("compactChunks", out var compact) && compact.ValueKind == JsonValueKind.True;
                 negotiated = root.TryGetProperty("autoResume", out var support) && support.ValueKind == JsonValueKind.True;
                 offset = root.TryGetProperty("offset", out var savedOffset) ? savedOffset.GetInt64() : 0;
                 prefix = root.TryGetProperty("prefix", out var savedPrefix) ? savedPrefix.GetString() : null;
@@ -979,8 +1085,12 @@ internal static class Program
                 var count = await source.ReadAsync(buffer);
                 if (count == 0) break;
                 sent += count;
-                try {
-                await WriteEncryptedAsync(writer, key, JsonSerializer.Serialize(new { version = 1, type = "transfer.chunk", id, sequence = sequence++, data = Convert.ToBase64String(buffer, 0, count) }));
+                try
+                {
+                    if (compactChunks)
+                        await WriteCompactChunkAsync(writer, key, chunkContext, sequence++, buffer, count);
+                    else
+                        await WriteEncryptedAsync(writer, key, JsonSerializer.Serialize(new { version = 1, type = "transfer.chunk", id, sequence = sequence++, data = Convert.ToBase64String(buffer, 0, count) }));
                 }
                 catch (Exception ex) when (negotiated && IsTransportDisconnect(ex))
                 {
@@ -1024,14 +1134,37 @@ internal static class Program
         return Encoding.UTF8.GetString(plaintext);
     }
 
+    // Caller holds pairingGate.
+    private static void CloseEnrollment()
+    {
+        qrSecret = null;
+        manualSecret = null;
+        enrollmentDeadline = 0;
+        failedPairingAttempts = 0;
+    }
+
+    private static bool ExpireEnrollment()
+    {
+        lock (pairingGate)
+        {
+            if (enrollmentDeadline == 0 || Environment.TickCount64 < enrollmentDeadline) return false;
+            CloseEnrollment();
+            return true;
+        }
+    }
+
     private static void UpdatePairingStatus()
     {
-        var paired = PairingStore.IsPaired;
-        var secret = Encoding.ASCII.GetString(pairingSecret);
-        var value = paired ? "Already paired" : $"{secret[..4]}  {secret[4..]}";
-        var instruction = paired
-            ? "This computer is paired. Reset pairing to connect a different phone."
-            : "Enter this temporary code in AirBridge on your Android phone.";
+        string value, instruction;
+        lock (pairingGate)
+        {
+            var paired = pairingSecret.Length == 32;
+            var code = manualSecret is null ? null : Encoding.ASCII.GetString(manualSecret);
+            value = paired ? "Already paired" : code is not null ? $"{code[..4]}  {code[4..]}" : "Pair your Android phone";
+            instruction = paired ? "Reset pairing to connect a different phone."
+                : code is not null ? "Enter this code on a trusted Wi-Fi network. It expires after two minutes."
+                : "Use the one-time QR code. A temporary manual code is available if you cannot scan.";
+        }
         void Apply()
         {
             pairingStatus=value;
@@ -1050,14 +1183,14 @@ internal static class Program
         private byte[] block = [];
         private int cursor;
 
-        public async Task<string?> ReadLineAsync()
+        public async Task<string?> ReadLineAsync(CancellationToken cancellationToken = default)
         {
             line.SetLength(0);
             while (true)
             {
                 if (cursor == block.Length)
                 {
-                    var size = (int)await reader.LoadAsync((uint)fullBlock.Length);
+                    var size = (int)await reader.LoadAsync((uint)fullBlock.Length).AsTask(cancellationToken);
                     if (size == 0) return null;
                     block = size == fullBlock.Length ? fullBlock : new byte[size];
                     reader.ReadBytes(block);

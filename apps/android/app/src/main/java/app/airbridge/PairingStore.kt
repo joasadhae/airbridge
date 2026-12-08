@@ -12,6 +12,7 @@ import javax.crypto.spec.GCMParameterSpec
 internal object PairingStore {
     private const val ALIAS = "airbridge_pairing_key"
     private const val PREFS = "airbridge_pairing"
+    const val QR_MARKER: Byte = 2
     private const val VALUE = "encrypted_secret"
 
     fun save(context: Context, secret: ByteArray) {
@@ -30,7 +31,8 @@ internal object PairingStore {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, getKey(), GCMParameterSpec(128, iv))
         cipher.doFinal(stored.copyOfRange(12, stored.size)).also { secret ->
-            if (secret.size != 32 && !(secret.size == 8 && secret.all { it.toInt().toChar().isDigit() })) {
+            if (secret.size != 32 && !(secret.size == 8 && secret.all { it.toInt() in 48..57 }) &&
+                !(secret.size == 33 && secret[0] == QR_MARKER)) {
                 clear(context)
                 return null
             }

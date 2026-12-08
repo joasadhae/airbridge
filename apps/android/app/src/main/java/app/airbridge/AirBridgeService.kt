@@ -136,16 +136,18 @@ class AirBridgeService : Service() {
                         executor.execute {
                             while (!Thread.currentThread().isInterrupted) {
                                 try {
-                                    val pairingSecret = PairingStore.load(this@AirBridgeService)
+                                    val storedSecret = PairingStore.load(this@AirBridgeService)
                                         ?: throw IOException("Pair with Windows first")
+                                    val qrEnrollment = storedSecret.size == 33
+                                    val pairingSecret = if (qrEnrollment) storedSecret.copyOfRange(1, 33) else storedSecret
                                     Socket().use { socket ->
                                         activeSocket = socket
                                         socket.connect(java.net.InetSocketAddress(serviceInfo.host, serviceInfo.port), 5000)
-                                        socket.soTimeout = 300000
+                                        socket.soTimeout = 10_000
                                         val writer = socket.getOutputStream().buffered(256 * 1024).bufferedWriter()
-                                        val reader = socket.getInputStream().bufferedReader()
+                                        val reader = FrameReader(socket.getInputStream().reader(Charsets.UTF_8))
                                         val clientNonce = ByteArray(32).also { SecureRandom().nextBytes(it) }
-                                        writeLine(writer, JSONObject().put("type", "pair_hello").put("nonce", Base64.encodeToString(clientNonce, Base64.NO_WRAP)).toString())
+                                        writeLine(writer, JSONObject().put("type", "pair_hello").put("enrollment", if (qrEnrollment) "qr" else "").put("nonce", Base64.encodeToString(clientNonce, Base64.NO_WRAP)).toString())
                                         val challenge = JSONObject(reader.readLine() ?: throw IOException("Windows closed during pairing"))
                                         if (challenge.optString("type") == "pair_rejected") throw IOException("Pairing code rejected")
                                         if (challenge.optString("type") != "challenge") throw IOException("Unexpected pairing response")
@@ -160,7 +162,7 @@ class AirBridgeService : Service() {
                                         val supplied = Base64.decode(pairResult.getString("proof"), Base64.NO_WRAP)
                                         if (!java.security.MessageDigest.isEqual(expected, supplied)) throw IOException("Windows authentication failed")
                                         val sessionKey = hmac(pairingSecret, combine("AirBridge/session-key/v1".toByteArray(), clientNonce, serverNonce))
-                                        if (pairingSecret.size == 8) {
+                                        if (storedSecret.size != 32) {
                                             val paired = JSONObject(readEncrypted(reader, sessionKey) ?: throw IOException("Windows closed during pairing"))
                                             if (paired.optString("type") != "pair_key") throw IOException("Missing paired key")
                                             val pairedKey = Base64.decode(paired.getString("key"), Base64.NO_WRAP)
@@ -191,10 +193,12 @@ class AirBridgeService : Service() {
                                                     while (true) { val count = input.read(buffer); if (count < 0) break; digest.update(buffer, 0, count) }
                                                 } ?: throw IOException("Could not open the selected file")
                                                 val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
-                                                writeEncrypted(writer, sessionKey, JSONObject().put("version", 1).put("type", "transfer.offer").put("id", id).put("name", file.name).put("size", file.size).put("sha256", sha256).put("resume", true).put("autoResume", true).put("resumeOnly", file.resumeId != null).put("maxChunkBytes", TRANSFER_CHUNK_SIZE).toString())
+                                                writeEncrypted(writer, sessionKey, JSONObject().put("version", 1).put("type", "transfer.offer").put("id", id).put("name", file.name).put("size", file.size).put("sha256", sha256).put("resume", true).put("autoResume", true).put("resumeOnly", file.resumeId != null).put("maxChunkBytes", TRANSFER_CHUNK_SIZE).put("compactChunks", true).toString())
                                                 var offset = 0L
                                                 var prefix = ""
                                                 var chunkSize = LEGACY_CHUNK_SIZE
+                                                var compactChunks = false
+                                                val chunkContext = "AirBridge/chunk/v2:$id".toByteArray()
                                                 var negotiated = false
                                                 var accepted = false
                                                 var rejected = false
@@ -213,6 +217,7 @@ class AirBridgeService : Service() {
                                                         "transfer.accept" -> {
                                                             if (incoming.optString("id") != id) throw IOException("Windows accepted a different file transfer")
                                                             chunkSize = incoming.optInt("maxChunkBytes", LEGACY_CHUNK_SIZE).coerceIn(LEGACY_CHUNK_SIZE, TRANSFER_CHUNK_SIZE)
+                                                            compactChunks = incoming.optBoolean("compactChunks")
                                                             negotiated = incoming.optBoolean("autoResume")
                                                             offset = incoming.optLong("offset", 0L)
                                                             prefix = incoming.optString("prefix")
@@ -260,7 +265,11 @@ class AirBridgeService : Service() {
                                                             meter.report("Sending " + file.name, sent, file.size, offset)
                                                             if (sent > file.size) throw IOException("Selected file changed during transfer")
                                                             try {
-                                                                writeEncrypted(writer, sessionKey, JSONObject().put("version", 1).put("type", "transfer.chunk").put("id", id).put("sequence", sequence++).put("data", Base64.encodeToString(buffer, 0, count, Base64.NO_WRAP)).toString())
+                                                                if (compactChunks) {
+                                                                    writeCompactChunk(writer, sessionKey, chunkContext, sequence++, buffer, count)
+                                                                } else {
+                                                                    writeEncrypted(writer, sessionKey, JSONObject().put("version", 1).put("type", "transfer.chunk").put("id", id).put("sequence", sequence++).put("data", Base64.encodeToString(buffer, 0, count, Base64.NO_WRAP)).toString())
+                                                                }
                                                             } catch (error: IOException) {
                                                                 if (negotiated) throw ResumeDisconnectedException(id, error)
                                                                 throw error
@@ -314,7 +323,7 @@ class AirBridgeService : Service() {
                                         TransferMeter.live.value = null
                                         transferActive = false
                                         android.util.Log.w("AirBridge", "Windows connection lost; retrying", error)
-                                        updateNotification(if (error.message == "Pairing code rejected") "Pairing code rejected; check the Windows code" else "Retry: ${error.message ?: error.javaClass.simpleName}".take(80))
+                                        updateNotification(if (error.message == "Pairing code rejected") "Pairing rejected. Generate a fresh QR code or manual code on Windows." else "Retry: ${error.message ?: error.javaClass.simpleName}".take(80))
                                     }
                                     try { Thread.sleep(3000) } catch (_: InterruptedException) {
                                         Thread.currentThread().interrupt()
@@ -354,7 +363,7 @@ class AirBridgeService : Service() {
         writeLine(writer, JSONObject().put("type", "secure").put("data", Base64.encodeToString(nonce + encrypted, Base64.NO_WRAP)).toString())
     }
 
-    private fun handleSessionMessage(reader: java.io.BufferedReader, writer: java.io.BufferedWriter, key: ByteArray): Boolean {
+    private fun handleSessionMessage(reader: FrameReader, writer: java.io.BufferedWriter, key: ByteArray): Boolean {
         val incoming = JSONObject(readEncrypted(reader, key) ?: throw IOException("Windows closed the connection"))
         when (incoming.optString("type")) {
             "pong" -> return true
@@ -365,13 +374,15 @@ class AirBridgeService : Service() {
         return false
     }
 
-    private fun receiveIncomingFile(reader: java.io.BufferedReader, writer: java.io.BufferedWriter, key: ByteArray, offer: JSONObject) {
+    private fun receiveIncomingFile(reader: FrameReader, writer: java.io.BufferedWriter, key: ByteArray, offer: JSONObject) {
         val id = offer.optString("id")
         val name = offer.optString("name", "file").substringAfterLast('/').substringAfterLast('\\')
         val size = offer.optLong("size", -1)
         val expectedHash = offer.optString("sha256")
         if (runCatching { UUID.fromString(id) }.isFailure || size < 0 || expectedHash.length != 64) throw IOException("Invalid Windows file offer")
         val chunkSize = offer.optInt("maxChunkBytes", LEGACY_CHUNK_SIZE).coerceIn(LEGACY_CHUNK_SIZE, TRANSFER_CHUNK_SIZE)
+        val compactChunks = offer.optBoolean("compactChunks")
+        val chunkContext = "AirBridge/chunk/v2:$id".toByteArray()
         val canResume = offer.optBoolean("resume", false)
         val negotiated = canResume && offer.optBoolean("autoResume")
         val resumeOnly = offer.optBoolean("resumeOnly")
@@ -428,7 +439,7 @@ class AirBridgeService : Service() {
             output.use { fileOut ->
                 try {
                     writeEncrypted(writer, key, JSONObject().put("version", 1).put("type", "transfer.accept").put("id", id)
-                        .put("offset", resumeOffset).put("prefix", prefix).put("autoResume", negotiated).put("maxChunkBytes", chunkSize).toString())
+                        .put("offset", resumeOffset).put("prefix", prefix).put("autoResume", negotiated).put("maxChunkBytes", chunkSize).put("compactChunks", compactChunks).toString())
                 } catch (error: IOException) {
                     interrupted = resumeOffset > 0
                     throw error
@@ -438,7 +449,7 @@ class AirBridgeService : Service() {
                 var sequence = 0
                 while (true) {
                     val frame = try {
-                        readEncrypted(reader, key)
+                        reader.readLine()
                     } catch (_: java.net.SocketException) {
                         null
                     } catch (_: java.net.SocketTimeoutException) {
@@ -448,17 +459,29 @@ class AirBridgeService : Service() {
                         interrupted = true
                         throw IOException("Windows disconnected during file transfer")
                     }
-                    val body = JSONObject(frame)
-                    if (body.optString("id") != id) throw IOException("Windows changed file transfer ID")
-                    when (body.optString("type")) {
+                    val compact = frame.startsWith('!')
+                    if (compact && !compactChunks) throw IOException("Compact chunks were not negotiated")
+                    val body = if (compact) JSONObject() else JSONObject(decryptFrame(frame, key))
+                    if (!compact && body.optString("id") != id) throw IOException("Windows changed file transfer ID")
+                    when (if (compact) "transfer.chunk" else body.optString("type")) {
                         "transfer.wait" -> if (!negotiated) throw IOException("Unexpected pause message")
                         "transfer.chunk" -> {
-                            if (body.optInt("sequence", -1) != sequence++) throw IOException("Invalid file chunk sequence")
-                            val bytes = Base64.decode(body.getString("data"), Base64.NO_WRAP)
-                            if (bytes.size > chunkSize || received + bytes.size > size) throw IOException("File chunk exceeds its declared size")
-                            fileOut.write(bytes)
-                            digest.update(bytes)
-                            received += bytes.size
+                            val bytes: ByteArray
+                            val start: Int
+                            if (compact) {
+                                bytes = readCompactChunk(frame, key, chunkContext, sequence, chunkSize)
+                                start = 4
+                            } else {
+                                if (body.optInt("sequence", -1) != sequence) throw IOException("Invalid file chunk sequence")
+                                bytes = Base64.decode(body.getString("data"), Base64.NO_WRAP)
+                                start = 0
+                            }
+                            sequence++
+                            val count = bytes.size - start
+                            if (count !in 1..chunkSize || count.toLong() > size - received) throw IOException("Invalid file chunk size")
+                            fileOut.write(bytes, start, count)
+                            digest.update(bytes, start, count)
+                            received += count
                             val now = android.os.SystemClock.elapsedRealtime()
                             if (now >= nextProgress || received == size) {
                                 nextProgress = now + 250
@@ -574,10 +597,58 @@ class AirBridgeService : Service() {
         }
     }
 
-    private fun readEncrypted(reader: java.io.BufferedReader, key: ByteArray): String? {
-        val line = reader.readLine() ?: return null
-        // BufferedReader can return an incomplete envelope when a disconnect cuts the line short.
-        if (!line.trimEnd().endsWith('}')) return null
+    private class FrameReader(private val source: java.io.Reader) {
+        private val buffer = CharArray(32 * 1024)
+        private val line = StringBuilder()
+        private var cursor = 0
+        private var limit = 0
+
+        fun readLine(): String? {
+            line.setLength(0)
+            while (true) {
+                if (cursor == limit) {
+                    limit = source.read(buffer)
+                    if (limit < 0) {
+                        cursor = 0
+                        limit = 0
+                        return null
+                    }
+                    cursor = 0
+                }
+                var end = cursor
+                while (end < limit && buffer[end] != '\n') end++
+                if (line.length + end - cursor > 512 * 1024) throw IOException("Peer message exceeded the frame limit")
+                line.append(buffer, cursor, end - cursor)
+                cursor = if (end < limit) end + 1 else end
+                if (end < limit) return line.toString().trimEnd('\r')
+            }
+        }
+    }
+
+    private fun writeCompactChunk(writer: java.io.BufferedWriter, key: ByteArray, context: ByteArray, sequence: Int, data: ByteArray, count: Int) {
+        val plain = java.nio.ByteBuffer.allocate(4 + count).putInt(sequence).put(data, 0, count).array()
+        val nonce = ByteArray(12).also(random::nextBytes)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+        cipher.updateAAD(context)
+        writeLine(writer, "!" + Base64.encodeToString(nonce + cipher.doFinal(plain), Base64.NO_WRAP))
+    }
+
+    private fun readCompactChunk(line: String, key: ByteArray, context: ByteArray, sequence: Int, chunkSize: Int): ByteArray {
+        val frame = Base64.decode(line.substring(1), Base64.NO_WRAP)
+        if (frame.size !in 33..(chunkSize + 32)) throw IOException("Invalid compact chunk length")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, frame, 0, 12))
+        cipher.updateAAD(context)
+        val plain = cipher.doFinal(frame, 12, frame.size - 12)
+        if (java.nio.ByteBuffer.wrap(plain).int != sequence) throw IOException("Invalid file chunk sequence")
+        return plain
+    }
+
+    private fun readEncrypted(reader: FrameReader, key: ByteArray): String? =
+        reader.readLine()?.let { decryptFrame(it, key) }
+
+    private fun decryptFrame(line: String, key: ByteArray): String {
         val frame = JSONObject(line)
         if (frame.optString("type") != "secure") throw IOException("Encrypted message required")
         val bytes = Base64.decode(frame.getString("data"), Base64.NO_WRAP)

@@ -1,50 +1,21 @@
-# AirBridge protocol draft (v0.1)
+# AirBridge transport
 
-All messages are versioned and framed. Control messages use UTF-8 JSON for the first prototype; file bytes use a binary frame format. The current prototype authenticates with a 128-bit pairing secret and protects session messages with AES-GCM over Wi-Fi TCP.
+AirBridge discovers peers on local Wi-Fi and uses TCP. BLE advertises presence. It does not carry file bytes or pairing credentials.
 
-## Prototype pairing and session
+## Pairing
 
-Windows displays an 8-digit code once, and Android stores it encrypted with an Android Keystore key. The peers exchange fresh 32-byte nonces and prove the code with domain-separated HMAC-SHA256 messages. On success, Windows sends a new random 256-bit paired key encrypted in the initial AES-GCM session; Windows protects it with DPAPI and Android stores it encrypted with Android Keystore. Later sessions authenticate with this paired key. Control records use a fresh 12-byte AES-GCM nonce and the `AirBridge/v1` associated-data label. The code is hidden after pairing; five failed code attempts rotate it. Windows tray **Reset pairing** rotates the key and disconnects the current peer.
+New Windows pairing starts closed. **Show QR code** opens a two-minute setup window and displays an in-memory random 256-bit token. **Use manual code** opens a separate two-minute window for an eight-digit code. Starting one method invalidates the other. Five wrong proofs close the active window. Existing paired devices can reconnect without opening setup.
 
-This is a prototype secure channel. Replace it with reviewed TLS 1.3 mutual authentication and add replay protection before production use. The current file-transfer prototype adds per-transfer chunk sequence checks, a 100 MB size cap, a temporary destination file, and final size/SHA-256 verification. The current clipboard feature sends text only after user opt-in or an explicit Android action.
+The peers exchange 32-byte nonces and prove possession of their pairing secret with domain-separated HMAC-SHA256. On first pairing, Windows installs a new random 256-bit paired key and sends it through the authenticated AES-GCM session. Windows protects the paired key with DPAPI. Android encrypts it using Android Keystore. Both apps use the paired key for subsequent connections.
 
-## Common envelope
+QR pairing is preferred. The manual code is weaker against an observer who records setup traffic and guesses the code offline, so use it only on trusted Wi-Fi. The current custom protocol has not been independently audited. It has no forward secrecy and will need a reviewed replacement before use in higher-risk environments.
 
-```json
-{
-  "version": 1,
-  "type": "hello",
-  "messageId": "uuid",
-  "senderDeviceId": "stable-local-id",
-  "sentAt": "2026-12-02T00:00:00Z",
-  "payload": {}
-}
-```
+## Transfer framing
 
-## Initial message types
+Control records retain version 1 JSON envelopes over newline-delimited TCP. A secure record uses a 12-byte nonce, ciphertext, and a 16-byte AES-GCM tag, with `AirBridge/v1` as associated data.
 
-- `hello`: protocol version and device capabilities.
-- `ping` / `pong`: liveness.
-- `clipboard.update`: text payload, content hash, origin device ID, and event ID.
-- `transfer.offer`: transfer ID, file name, byte length, MIME type, and expected SHA-256 (if precomputed).
-- `transfer.accept` / `transfer.reject`: receiver decision.
-- `transfer.chunk`: binary frame with transfer ID, sequence number, and bytes.
-- `transfer.complete`: final byte count and SHA-256.
-- `transfer.cancel`: cancellation request.
-- `device.status`: Wi-Fi/BLE connection state and capabilities.
+A file offer includes the transfer ID, file name, byte count, SHA-256, and optional capabilities. The receiver can approve or decline. Each side limits file chunk sizes and the receiver validates sequence, byte count, and whole-file SHA-256 before acknowledging completion.
 
-## Binary file frame
+Peers that both advertise `compactChunks` use one Base64 layer for file data. A compact line begins with `!` and encodes the nonce, ciphertext, and tag. The plaintext contains a four-byte big-endian sequence number followed by the file bytes. The authenticated context is `AirBridge/chunk/v2:<transfer-id>`. Older versions continue using the JSON chunk format. The frame reader rejects frames above its size limit and discards lines cut short by a disconnect.
 
-Prototype header fields:
-
-- magic: 4 bytes (`ABF1`)
-- transfer ID: 16 bytes
-- sequence: unsigned 32-bit integer
-- payload length: unsigned 32-bit integer
-- payload: payload length bytes
-
-All integer fields use network byte order. Validate every length before allocating or writing.
-
-## BLE advertisement
-
-The BLE advertisement should contain only an app service UUID and a short rotating discovery identifier. Do not put names, file names, clipboard text, pairing tokens, or long-lived device identifiers in advertisements.
+The receiver can retain one partial for up to ten minutes. Resuming an approved send requires matching transfer details and a verified prefix. Pause messages keep an established session active while the sender is paused.
