@@ -16,10 +16,9 @@ Build and validate the transport before investing in UI:
 
 1. Android and Windows discover each other over mDNS on the same LAN.
 2. Add BLE advertisement/scanning as a parallel discovery and presence channel.
-3. Pair devices using a QR code containing a one-time pairing secret and Wi-Fi endpoint information.
+3. Pair devices using the Windows one-time code and persist a random paired key.
 4. Establish an authenticated encrypted TCP session over Wi-Fi.
-5. Add bidirectional file transfer with streaming, checksums, cancellation, and progress.
-6. Add clipboard synchronization with loop prevention and explicit Android capture actions.
+5. Add consent-based, verified file transfer and explicit clipboard actions.
 
 ## Projects
 
@@ -30,8 +29,10 @@ Build and validate the transport before investing in UI:
 
 ## Important platform constraint
 
-Android restricts background clipboard reads. AirBridge will not promise silent background clipboard capture on stock Android. The initial UX will use explicit capture/share actions on Android and automatic monitoring on Windows. An optional keyboard/IME can be evaluated later.
+Android restricts background clipboard reads. AirBridge does not read the clipboard while another app is in front. With **Auto-send clipboard text** enabled, it checks for changed text when AirBridge returns to the foreground; otherwise the user can tap the explicit send action. Windows monitoring and Android receiving are opt-in.
 
 ## Build status
 
-This repository is the initial implementation specification and project scaffold. The native clients and transport proof-of-concept are the next implementation step; this scaffold is not yet a runnable application.
+The Android and Windows clients discover each other over mDNS. Windows displays an 8-digit one-time pairing code; after pairing, both clients store a generated 256-bit key and exchange authenticated, encrypted messages. Text clipboard sync is implemented: Windows monitoring and Android receiving are opt-in; Android auto-send checks for changed text when AirBridge is foreground, with an explicit send action as a fallback. Text is limited to 64 KB. File transfer works in both directions for files up to 100 MB. Both clients support selecting multiple files for sequential, receiver-approved transfers; 32 KiB encrypted chunks are size- and SHA-256-verified before completion. The Windows tray menu can open, reset pairing, or quit AirBridge; clicking its icon opens the window, and closing the window hides it to the tray.
+
+Transfer cancellation is supported from the Windows window and Android foreground notification; canceling closes the transfer connection and removes incomplete receive files. Resumable transfers are still in development. The current custom cryptographic handshake is a prototype and must be replaced with reviewed TLS 1.3 mutual authentication before production use.

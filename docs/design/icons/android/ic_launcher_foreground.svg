@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108" fill="none">
+  <!-- Safe zone bounds: x=21..87, y=21..87 (66x66 dp center safe zone) -->
+  <path d="M31 54.5C35.8 40.5 72.2 40.5 77 54.5" stroke="#F8FAFC" stroke-width="5.5" stroke-linecap="round"/>
+  <path d="M40.5 67.5C46.5 72.5 61.5 72.5 67.5 67.5" stroke="#2DD4BF" stroke-width="4.75" stroke-linecap="round"/>
+  <circle cx="31" cy="61" r="6" fill="#F8FAFC"/>
+  <circle cx="77" cy="61" r="6" fill="#F8FAFC"/>
+</svg>
