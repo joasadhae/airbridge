@@ -2,6 +2,7 @@
 .gradle/
 **/build/
 local.properties
+/work/
 *.apk
 *.aab
 
@@ -20,3 +21,6 @@ local.properties
 *.pfx
 *.p12
 appsettings.Development.json
+
+# Local release output
+/artifacts/

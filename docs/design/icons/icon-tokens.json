@@ -1,0 +1,51 @@
+{
+  "system": "AirBridge Icon & Design Tokens",
+  "grid": {
+    "uiViewBox": "0 0 24 24",
+    "uiPaddingPx": 2,
+    "uiLiveAreaPx": 20,
+    "uiStrokeWidthPx": 1.75,
+    "strokeLinecap": "round",
+    "strokeLinejoin": "round"
+  },
+  "adaptiveLauncher": {
+    "androidCanvasDp": 108,
+    "androidSafeZoneDp": 66,
+    "androidMarginDp": 21,
+    "androidStoreExportPx": 512,
+    "windowsAppIconPx": 256,
+    "windowsTraySizesPx": [
+      16,
+      20,
+      24,
+      32
+    ],
+    "windowsTrayOfflineOpacity": 0.45
+  },
+  "colors": {
+    "light": {
+      "icon.primary": "#111827",
+      "icon.muted": "#6B7280",
+      "icon.accent": "#0F766E",
+      "status.connected": "#15803D",
+      "status.ble": "#1D4ED8",
+      "status.warning": "#B45309",
+      "status.error": "#B91C1C"
+    },
+    "dark": {
+      "icon.primary": "#F3F4F6",
+      "icon.muted": "#9CA3AF",
+      "icon.accent": "#2DD4BF",
+      "status.connected": "#4ADE80",
+      "status.ble": "#60A5FA",
+      "status.warning": "#FBBF24",
+      "status.error": "#F87171"
+    },
+    "launcherGradient": {
+      "start": "#1E293B",
+      "end": "#0F172A",
+      "bridgePrimary": "#F8FAFC",
+      "bridgeAccent": "#2DD4BF"
+    }
+  }
+}

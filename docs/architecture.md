@@ -10,7 +10,7 @@ AirBridge connects one Android phone and one Windows PC on the same local networ
 
 - Discovery: mDNS/DNS-SD service announcement, e.g. `_airbridge._tcp.local.`
 - Session: TCP connection to the advertised endpoint.
-- Security: TLS 1.3 with mutual device authentication using pinned device public keys (implementation spike must validate platform support and certificate provisioning).
+- Security: explicit 8-digit pairing code for the one-time handshake, followed by a generated 256-bit paired key. HMAC-SHA256 authenticates the handshake and AES-GCM protects session messages. The paired key is DPAPI-protected on Windows and encrypted with an Android Keystore key on Android. Replace the prototype PSK handshake with reviewed TLS 1.3 mutual authentication before production use.
 - Payloads: framed control messages and streamed file chunks.
 - Clipboard: small messages over the authenticated TCP session.
 
@@ -46,7 +46,7 @@ Reconnect with bounded exponential backoff and jitter. Do not continuously scan 
 ## File transfer
 
 - Stream to a temporary file; never load the entire file into memory.
-- Initial chunk target: 256 KiB, tune by benchmark.
+- Current prototype chunk size: 32 KiB. Benchmark before increasing because encrypted JSON frames use nested Base64 encoding and have a 64 KiB line limit.
 - Apply backpressure and limit concurrent transfers to one in MVP.
 - Compute SHA-256 while streaming and verify before atomic rename.
 - Support cancellation and cleanup in MVP; resumable transfer is a later milestone.

@@ -19,7 +19,7 @@ Acceptance: both devices show each other as nearby; when Wi-Fi is available they
 
 ## Milestone 2 — File transfer
 
-- Android to Windows and Windows to Android.
+- Android to Windows and Windows to Android, with multi-file selection queued sequentially.
 - Streaming to temporary files, progress, cancellation, SHA-256 verification.
 - One concurrent transfer; no resume requirement initially.
 

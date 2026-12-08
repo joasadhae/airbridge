@@ -1,0 +1,1263 @@
+global using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Security.Cryptography;
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using Microsoft.Win32;
+using Windows.Devices.Bluetooth.Advertisement;
+using Windows.Networking;
+using Windows.Networking.Sockets;
+using Windows.Networking.ServiceDiscovery.Dnssd;
+using Windows.Storage.Streams;
+
+namespace AirBridge.Windows;
+
+internal static class Program
+{
+    private static readonly Guid ServiceUuid = Guid.Parse("3bb1b27c-9b4a-4fe1-a578-2e1bb9f82110");
+    private const int LegacyChunkSize = 32 * 1024;
+    private const int TransferChunkSize = 128 * 1024;
+    private const int MaxFrameBytes = 512 * 1024;
+
+    private static int ChunkSize(JsonElement message) =>
+        message.TryGetProperty("maxChunkBytes", out var limit) && limit.TryGetInt32(out var size)
+            ? Math.Clamp(size, LegacyChunkSize, TransferChunkSize)
+            : LegacyChunkSize;
+    private static Form? window;
+    private static string status="Starting local discovery…", pairingStatus="", pairingInstructions="", wifiStatus="Waiting", bleStatus="Searching";
+    private static BluetoothLEAdvertisementWatcher? watcher;
+    private static BluetoothLEAdvertisementPublisher? publisher;
+    private static StreamSocketListener? listener;
+    private static StreamSocket? activePeer;
+    private static readonly object peerGate = new();
+    private static TaskCompletionSource? activePeerFinished;
+    private static Action? refreshUi;
+
+    private static DnssdServiceInstance? service;
+    private static NotifyIcon? tray;
+    private static readonly List<TransferToastForm> transferToasts = [];
+    private static TransferToastForm? incomingOfferToast;
+    private static int unreadTransferCount;
+
+    private static int meter;
+    private static string speed="", historyFile="";
+    private sealed record Entry(string Label, string? Path=null, bool Outgoing=false);
+    private static readonly List<Entry> recent=new();
+    private static void SaveHistory(){
+        try { File.WriteAllText(historyFile,JsonSerializer.Serialize(recent)); }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException){ SetStatus("Could not save transfer history."); }
+        refreshUi?.Invoke();
+    }
+    private static void Record(string label,string path,bool outgoing){
+        recent.Insert(0,new Entry($"{DateTime.Now:g} · {label}",path,outgoing));
+        if(recent.Count>10)recent.RemoveRange(10,recent.Count-10);
+        SaveHistory();
+    }
+    private static (double Scale, string Label) SizeUnit(long bytes) => bytes switch
+    {
+        >= 1_000_000_000 => (1_000_000_000, "GB"),
+        >= 1_000_000 => (1_000_000, "MB"),
+        >= 1_000 => (1_000, "KB"),
+        _ => (1, "B")
+    };
+
+    private static string FormatSize(long bytes)
+    {
+        var unit = SizeUnit(bytes);
+        return $"{bytes / unit.Scale:#,0.##} {unit.Label}";
+    }
+
+    private static string FormatProgress(long done, long total)
+    {
+        var unit = SizeUnit(total);
+        return $"{done / unit.Scale:#,0.##} / {total / unit.Scale:#,0.##} {unit.Label}";
+    }
+
+    private static void Progress(string name, long done, long total, long start, long offset = 0)
+    {
+        if (total <= 0 || done <= offset) return;
+        double rate = (done-offset) * 1000d / Math.Max(1, Environment.TickCount64 - start);
+        window?.BeginInvoke(() => {
+            meter = (int)Math.Clamp(done * 100 / total, 0, 100);
+            speed = $"{meter}% · {FormatProgress(done, total)} · {rate/1e6:F2} MB/s · ~{(total-done)/rate:F0} s left · {name}";
+        });
+    }
+    private static volatile bool transferActive;
+    private static volatile bool canPauseSend;
+    private static volatile bool sendPaused;
+    private static volatile bool cancelRequested;
+    private static volatile bool autoReceive;
+    private static volatile bool nearby;
+    private static bool exitRequested;
+    private static byte[] pairingSecret = [];
+    private static int pairingGeneration;
+    private static int failedPairingAttempts;
+    private static volatile bool clipboardSync;
+    private static System.Drawing.Icon? trayIcon;
+    private static readonly ConcurrentQueue<string> outgoingClipboard = new();
+    private static readonly ConcurrentQueue<string> outgoingFiles = new();
+    private static readonly object queueGate = new();
+    private static bool queuePaused;
+    private sealed record RetryOffer(string File, string? ResumeId, int Attempts, long ReadyAt);
+    private static RetryOffer? retryOffer;
+    private sealed class ResumeDisconnectedException(string id, Exception cause) : IOException("Transfer interrupted", cause)
+    {
+        public string TransferId { get; } = id;
+    }
+    private sealed class OfferDisconnectedException : IOException;
+
+    private static void ClearSendQueue()
+    {
+        lock (queueGate)
+        {
+            retryOffer = null;
+            outgoingFiles.Clear();
+        }
+    }
+
+    private static bool TryTakeFile(out string filePath, out bool isRetry, out string? resumeId, out int attempts)
+    {
+        lock (queueGate)
+        {
+            isRetry = false;
+            resumeId = null;
+            attempts = 0;
+            if (!queuePaused && retryOffer is { } retry)
+            {
+                if (Environment.TickCount64 < retry.ReadyAt)
+                {
+                    filePath = "";
+                    return false;
+                }
+                retryOffer = null;
+                attempts = retry.Attempts;
+                filePath = retry.File;
+                resumeId = retry.ResumeId;
+                isRetry = true;
+                return true;
+            }
+            if (!queuePaused && outgoingFiles.TryDequeue(out var path))
+            {
+                filePath = path;
+                return true;
+            }
+        }
+        filePath = "";
+        return false;
+    }
+    private static string? lastClipboardText;
+    private static string receiveFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "AirBridge");
+
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        var inbox = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AirBridge","offers");
+        Directory.CreateDirectory(inbox);
+        using var instance = new Mutex(true, @"Local\AirBridge.Desktop", out var first);
+        if (args.FirstOrDefault()=="--send")
+            foreach(var path in args.Skip(1).Where(File.Exists))
+                File.WriteAllText(Path.Combine(inbox,Guid.NewGuid()+".offer"),Path.GetFullPath(path));
+        if (!first) return;
+        EnableStartup();
+        Directory.CreateDirectory(receiveFolder);
+        pairingSecret = PairingStore.LoadOrCreateSecret();
+        ApplicationConfiguration.Initialize();
+
+        UpdatePairingStatus();
+        window = new Form { Text = "AirBridge", Width = 900, Height = 680, MinimumSize = new Size(780, 600), StartPosition = FormStartPosition.CenterScreen, BackColor = Color.FromArgb(7,9,15), Font = new Font("Segoe UI", 9f) };
+        void QueuePaths(string[] paths) {
+            foreach(var path in paths.Where(File.Exists)) outgoingFiles.Enqueue(path);
+            SetStatus("Files queued for Android");
+        }
+        window.AllowDrop=true;
+        window.DragEnter += (_,e)=>e.Effect=e.Data?.GetDataPresent(DataFormats.FileDrop)==true ? DragDropEffects.Copy : DragDropEffects.None;
+        window.DragDrop += (_,e)=>{if(e.Data?.GetData(DataFormats.FileDrop) is string[] paths) QueuePaths(paths);};
+        using var poll = new System.Windows.Forms.Timer { Interval=750 };
+        poll.Tick += (_,_)=>{
+            try {
+                foreach(var file in Directory.EnumerateFiles(inbox,"*.offer")){
+                    var path=File.ReadAllText(file);
+                    File.Delete(file);
+                    QueuePaths([path]);
+                }
+            } catch(IOException) {}
+        };
+        poll.Start();
+        Microsoft.Win32.Registry.SetValue(@"HKEY_CURRENT_USER\Software\Classes\*\shell\Send to AirBridge\command","", $"\"{Application.ExecutablePath}\" --send \"%1\"");
+        var historyPath=Path.Combine(inbox,"history.json");
+        try { if(File.Exists(historyPath)) recent.AddRange(JsonSerializer.Deserialize<JsonElement[]>(File.ReadAllText(historyPath))!.Take(10).Select(x=>x.ValueKind==JsonValueKind.String ? new Entry(x.GetString()!) : x.Deserialize<Entry>()!)); } catch(Exception ex) when(ex is IOException or JsonException) {}
+        historyFile=historyPath;
+        void ChooseFile()
+        {
+            using var dialog = new System.Windows.Forms.OpenFileDialog { Title = "Choose files to send", CheckFileExists = true, Multiselect = true };
+            if (dialog.ShowDialog(window) != DialogResult.OK) return;
+            foreach (var file in dialog.FileNames) outgoingFiles.Enqueue(file);
+            SetStatus($"Queued {dialog.FileNames.Length} file(s) for Android.");
+        }
+        const string settingsKey = @"HKEY_CURRENT_USER\Software\AirBridge";
+        var view = new Dashboard();
+        clipboardSync=Microsoft.Win32.Registry.GetValue(settingsKey,"ClipboardSync",1) is not 0;
+        var clipboardTimer = new System.Windows.Forms.Timer { Interval = 700 };
+        view.Sync.Click += (_, _) =>
+        {
+            clipboardSync=view.Sync.IsChecked==true;
+            lastClipboardText = null;
+            if (!clipboardSync) outgoingClipboard.Clear();
+            try { Microsoft.Win32.Registry.SetValue(settingsKey, "ClipboardSync", clipboardSync ? 1 : 0); }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+            {
+                SetStatus("Clipboard preference could not be saved for the next launch.");
+            }
+        };
+        clipboardTimer.Tick += (_, _) =>
+        {
+            try
+            {
+                if (clipboardSync != true || !Clipboard.ContainsText()) return;
+                var text = Clipboard.GetText();
+                if (text.Length > 64 * 1024 || text == lastClipboardText) return;
+                lastClipboardText = text;
+                outgoingClipboard.Enqueue(text);
+            }
+            catch (ExternalException) { }
+        };
+        clipboardTimer.Start();
+
+        window.Controls.Add(new System.Windows.Forms.Integration.ElementHost { Dock=DockStyle.Fill, Child=view });
+        view.Send.Click+=(_,_)=>ChooseFile();
+        view.Choose.Click+=(_,_)=>ChooseFile();
+        view.PauseSend.Click += (_, _) =>
+        {
+            if (canPauseSend) sendPaused = !sendPaused;
+            refreshUi?.Invoke();
+        };
+        view.Cancel.Click+=(_,_)=>CancelCurrentTransfer();
+        view.Sync.IsChecked=clipboardSync;
+
+        view.Automatic.Click+=(_,_)=>autoReceive=view.Automatic.IsChecked==true;
+        view.PathLabel.Text=receiveFolder;
+        view.Change.Click+=(_,_)=>{
+            using var picker=new FolderBrowserDialog { SelectedPath=receiveFolder };
+            if(picker.ShowDialog(window)==DialogResult.OK) view.PathLabel.Text=receiveFolder=picker.SelectedPath;
+        };
+        view.Folder.Click+=(_,_)=>{
+            if(Directory.Exists(receiveFolder)) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(receiveFolder){UseShellExecute=true});
+        };
+        view.DragOver+=(_,e)=>{
+            e.Effects=e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop)?System.Windows.DragDropEffects.Copy:System.Windows.DragDropEffects.None;
+            e.Handled=true;
+        };
+        view.Drop+=(_,e)=>{
+            if(e.Data.GetData(System.Windows.DataFormats.FileDrop) is string[] paths) QueuePaths(paths);
+            e.Handled=true;
+        };
+        void Reset(){
+            if(MessageBox.Show(window,"Disconnect this phone and generate a new pairing code?","Reset pairing",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
+            autoReceive=false;
+            view.Automatic.IsChecked=false;
+            PairingStore.Reset();
+            pairingSecret=PairingStore.LoadOrCreateSecret();
+            Interlocked.Increment(ref pairingGeneration);
+            ClearSendQueue();
+            DiscardSavedReceive();
+            activePeer?.Dispose();
+            UpdatePairingStatus();
+            SetStatus("Pairing reset. Enter the new code on Android.");
+        }
+        view.Reset.Click+=(_,_)=>Reset();
+        void RefreshDashboard(){
+            view.Status.Text=status;
+            view.Connection.Text=wifiStatus;
+            view.Nearby.Text="Bluetooth presence   ·   "+bleStatus;
+            view.Code.Text=pairingStatus;
+            view.Hint.Text=pairingInstructions;
+            view.Qr.Visibility=PairingStore.IsPaired?System.Windows.Visibility.Collapsed:System.Windows.Visibility.Visible;
+            view.PauseSend.Visibility = canPauseSend ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+            view.PauseSend.Content = sendPaused ? "Resume sending" : "Pause sending";
+            view.Active.Visibility=transferActive?System.Windows.Visibility.Visible:System.Windows.Visibility.Collapsed;
+            view.Speed.Text=string.IsNullOrEmpty(speed)||meter==0?status:speed;
+            if(view.Bar.Value!=meter){
+                var from=view.Bar.Value;
+                view.Bar.Value=meter;
+                if(System.Windows.SystemParameters.ClientAreaAnimation)
+                    view.Bar.BeginAnimation(System.Windows.Controls.Primitives.RangeBase.ValueProperty,new System.Windows.Media.Animation.DoubleAnimation(from,meter,TimeSpan.FromMilliseconds(180)){FillBehavior=System.Windows.Media.Animation.FillBehavior.Stop});
+            }
+            var rows=recent.DefaultIfEmpty(new Entry("No recent transfers")).ToArray();
+            if(view.History.ItemsSource is not Entry[] old || !old.SequenceEqual(rows))view.History.ItemsSource=rows;
+        }
+        void UpdateQueue()
+        {
+            string[] queued;
+            lock (queueGate) queued = retryOffer is { } retry ? [retry.File, ..outgoingFiles] : outgoingFiles.ToArray();
+            view.QueueCount.Text = queued.Length == 0 ? "No files waiting" : $"{queued.Length} waiting · " + string.Join(", ", queued.Take(3).Select(Path.GetFileName)) + (queued.Length > 3 ? " …" : "");
+            view.QueuePause.Content = queuePaused ? "Resume queue" : "Pause queue";
+            view.QueueClear.IsEnabled = queued.Length > 0;
+        }
+        view.QueuePause.Click += (_, _) =>
+        {
+            lock (queueGate) queuePaused = !queuePaused;
+            UpdateQueue();
+        };
+        view.QueueClear.Click += (_, _) =>
+        {
+            ClearSendQueue();
+            UpdateQueue();
+        };
+        poll.Tick += (_, _) => { UpdateQueue(); ExpireSavedReceive(); };
+        UpdateQueue();
+        view.Clear.Click+=(_,_)=>{recent.Clear();SaveHistory();};
+        view.History.AddHandler(System.Windows.Controls.Button.ClickEvent,new System.Windows.RoutedEventHandler((_,e)=>{
+            if(e.OriginalSource is not System.Windows.Controls.Button button || button.DataContext is not Entry row || row.Path is not string path)return;
+            try {
+                if(!File.Exists(path)){MessageBox.Show(window,"The file has moved or is unavailable.");return;}
+                if((string)button.Tag=="folder")
+                    System.Diagnostics.Process.Start("explorer.exe","/select,\""+path+"\"");
+                else if(row.Outgoing) QueuePaths([path]);
+                else System.Diagnostics.Process.Start("rundll32.exe","shell32.dll,OpenAs_RunDLL \""+path+"\"");
+            } catch(Exception ex) when(ex is IOException or System.ComponentModel.Win32Exception){MessageBox.Show(window,ex.Message);}
+        }));
+                refreshUi=RefreshDashboard;
+        UpdatePairingStatus();
+        RefreshDashboard();
+        view.Qr.Click += (_,_)=>{
+            using var data=QRCoder.QRCodeGenerator.GenerateQrCode("airbridge:v1:"+Encoding.ASCII.GetString(pairingSecret),QRCoder.QRCodeGenerator.ECCLevel.M);
+            using var png=new QRCoder.PngByteQRCode(data);
+            using var stream=new MemoryStream(png.GetGraphic(8));
+            using var bitmap=Image.FromStream(stream);
+            using var dialog=new Form { Text="Scan in AirBridge on Android", ClientSize=bitmap.Size, BackgroundImage=bitmap, StartPosition=FormStartPosition.CenterParent };
+            dialog.ShowDialog(window);
+        };
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Open", null, (_, _) => OpenWindow());
+        menu.Items.Add("Reset pairing",null,(_,_)=>Reset());
+        menu.Items.Add("Quit AirBridge", null, (_, _) => { exitRequested = true; Application.Exit(); });
+        trayIcon = BuildTrayIcon();
+        window.Icon = trayIcon;
+        tray = new NotifyIcon { Text = "AirBridge", Icon = trayIcon, Visible = true, ContextMenuStrip = menu };
+        tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenWindow(); };
+        tray.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenWindow(); };
+        window.FormClosing += (_, e) =>
+        {
+            if (exitRequested) return;
+            e.Cancel = true;
+            window.Hide();
+        };
+        Application.ApplicationExit += (_, _) => Stop();
+        var backgroundMode = args.Contains("--background", StringComparer.OrdinalIgnoreCase);
+        _ = window.Handle;
+        if (!backgroundMode) window.Show();
+        Start();
+        Application.Run(new ApplicationContext());
+    }
+
+    private static void EnableStartup()
+    {
+        var executable = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(executable)) return;
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+            key?.SetValue("AirBridge", $"\"{executable}\" --background");
+        }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static void OpenWindow()
+    {
+        if (window is null || window.IsDisposed) return;
+        unreadTransferCount = 0;
+        RefreshNotificationBadge();
+        window.Show();
+        window.WindowState = FormWindowState.Normal;
+        window.Activate();
+    }
+
+    private static System.Drawing.Icon BuildTrayIcon(int badgeCount = 0)
+    {
+        using var bitmap = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using (var graphics = Graphics.FromImage(bitmap))
+        {
+            DrawWindowsAppGlyph(graphics, new Rectangle(1, 1, 30, 30), Color.FromArgb(240, 244, 248));
+            if (badgeCount > 0)
+            {
+                var badge = new Rectangle(18, 18, 14, 14);
+                using var background = new SolidBrush(Color.FromArgb(37, 99, 235));
+                using var border = new Pen(Color.FromArgb(15, 23, 42), 1f);
+                using var number = new SolidBrush(Color.White);
+                using var font = new Font("Segoe UI", badgeCount > 9 ? 5.5f : 7f, FontStyle.Bold);
+                using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                graphics.FillEllipse(background, badge);
+                graphics.DrawEllipse(border, badge);
+                graphics.DrawString(badgeCount > 9 ? "9+" : badgeCount.ToString(), font, number, badge, format);
+            }
+        }
+        var handle = bitmap.GetHicon();
+        try { return (System.Drawing.Icon)System.Drawing.Icon.FromHandle(handle).Clone(); }
+        finally { DestroyIcon(handle); }
+    }
+
+    private static void DrawWindowsAppGlyph(Graphics graphics, Rectangle bounds, Color color)
+    {
+        graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        var scale = Math.Min(bounds.Width, bounds.Height) / 32f;
+        var ox = bounds.X + (bounds.Width - 32f * scale) / 2f;
+        var oy = bounds.Y + (bounds.Height - 32f * scale) / 2f;
+        using var pen = new Pen(color, 2.2f * scale)
+        {
+            StartCap = System.Drawing.Drawing2D.LineCap.Round,
+            EndCap = System.Drawing.Drawing2D.LineCap.Round,
+            LineJoin = System.Drawing.Drawing2D.LineJoin.Round
+        };
+        graphics.DrawRectangle(pen, ox + 5f * scale, oy + 5f * scale, 15f * scale, 13f * scale);
+        graphics.DrawRectangle(pen, ox + 12f * scale, oy + 12f * scale, 15f * scale, 13f * scale);
+        graphics.DrawLine(pen, ox + 8f * scale, oy + 9f * scale, ox + 15f * scale, oy + 9f * scale);
+        graphics.DrawLine(pen, ox + 15f * scale, oy + 16f * scale, ox + 24f * scale, oy + 16f * scale);
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyIcon(IntPtr handle);
+
+    private static async void RestartDiscovery()
+    {
+        SetStatus("Restarting local discovery…");
+        activePeer?.Dispose();
+        listener?.Dispose();
+        listener = null;
+        service = null;
+        watcher?.Stop();
+        publisher?.Stop();
+        watcher = null;
+        publisher = null;
+        await Task.Delay(250);
+        Start();
+    }
+
+    private static void Start()
+    {
+        if (listener is not null) return;
+        SetStatus("Starting Wi-Fi discovery…\nStarting BLE advertising and scanning…");
+        StartBle();
+        _ = StartWifiDiscoveryAsync();
+    }
+
+    private static async Task StartWifiDiscoveryAsync()
+    {
+        try
+        {
+            listener = new StreamSocketListener();
+            listener.ConnectionReceived += OnConnectionReceived;
+            await listener.BindServiceNameAsync("42873");
+            var host = new HostName($"{Environment.MachineName}.local");
+            service = new DnssdServiceInstance("AirBridge Windows._airbridge._tcp.local.", host, 42873);
+            var result = await service.RegisterStreamSocketListenerAsync(listener);
+            if (result.Status == DnssdRegistrationStatus.Success)
+                SetStatus("Wi-Fi discovery active on port 42873\nBLE advertising and scanning\nWaiting for Android peer…");
+            else
+            {
+                listener.Dispose();
+                listener = null;
+                service = null;
+                SetStatus($"Wi-Fi discovery failed: {result.Status}\nBLE advertising and scanning");
+            }
+        }
+        catch (Exception e)
+        {
+            listener?.Dispose();
+            listener = null;
+            service = null;
+            SetStatus($"Wi-Fi discovery failed: {e.Message}\nBLE advertising and scanning");
+        }
+    }
+
+    private static async void OnConnectionReceived(StreamSocketListener sender, StreamSocketListenerConnectionReceivedEventArgs args)
+    {
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool ownsSession = false;
+        var generation = Volatile.Read(ref pairingGeneration);
+        try
+        {
+            SetStatus("Android TCP connected; waiting for pairing hello…");
+            using var reader = new FrameReader(args.Socket.InputStream);
+            using var writer = new DataWriter(args.Socket.OutputStream);
+            var hello = await reader.ReadLineAsync();
+            if (hello is null) return;
+            SetStatus("Android hello received; checking pairing…");
+            SetStatus("Android connected; checking pairing code…");
+            using var helloJson = JsonDocument.Parse(hello);
+            if (helloJson.RootElement.GetProperty("type").GetString() != "pair_hello")
+                throw new InvalidDataException("Pairing handshake required");
+            var clientNonce = Convert.FromBase64String(helloJson.RootElement.GetProperty("nonce").GetString() ?? "");
+            if (clientNonce.Length != 32) throw new InvalidDataException("Invalid client nonce");
+            var serverNonce = RandomNumberGenerator.GetBytes(32);
+            await WriteLineAsync(writer, JsonSerializer.Serialize(new { type = "challenge", nonce = Convert.ToBase64String(serverNonce) }));
+            var auth = await reader.ReadLineAsync() ?? throw new InvalidDataException("Missing pairing proof");
+            using var authJson = JsonDocument.Parse(auth);
+            if (authJson.RootElement.GetProperty("type").GetString() != "pair_proof")
+                throw new InvalidDataException("Invalid pairing proof message");
+            var suppliedProof = Convert.FromBase64String(authJson.RootElement.GetProperty("proof").GetString() ?? "");
+            var wasPaired = PairingStore.IsPaired;
+            var expectedProof = Hmac(pairingSecret, Combine(Encoding.UTF8.GetBytes("AirBridge/client-proof/v1"), clientNonce, serverNonce));
+            if (!CryptographicOperations.FixedTimeEquals(suppliedProof, expectedProof))
+            {
+                if (!wasPaired && ++failedPairingAttempts >= 5)
+                {
+                    autoReceive=false;
+            PairingStore.Reset();
+                    pairingSecret = PairingStore.LoadOrCreateSecret();
+                    failedPairingAttempts = 0;
+                    UpdatePairingStatus();
+                    SetStatus("Five wrong codes; pairing code rotated. Enter the new code on Android.");
+                }
+                else SetStatus("Pairing rejected. Check the 8-digit code on Android.");
+                await Task.Delay(500);
+                await WriteLineAsync(writer, JsonSerializer.Serialize(new { type = "pair_rejected" }));
+                return;
+            }
+            if (generation != Volatile.Read(ref pairingGeneration)) return;
+            StreamSocket? previousPeer;
+            Task previousFinished;
+            lock (peerGate)
+            {
+                previousPeer = activePeer;
+                previousFinished = activePeerFinished?.Task ?? Task.CompletedTask;
+                activePeer = args.Socket;
+                activePeerFinished = finished;
+            }
+            previousPeer?.Dispose();
+            await previousFinished;
+            lock (peerGate)
+            {
+                if (!ReferenceEquals(activePeer, args.Socket) || generation != Volatile.Read(ref pairingGeneration)) return;
+                ownsSession = true;
+            }
+
+            failedPairingAttempts = 0;
+            var serverProof = Hmac(pairingSecret, Combine(Encoding.UTF8.GetBytes("AirBridge/server-proof/v1"), clientNonce, serverNonce));
+            await WriteLineAsync(writer, JsonSerializer.Serialize(new { type = "pair_ok", proof = Convert.ToBase64String(serverProof) }));
+            var sessionKey = Hmac(pairingSecret, Combine(Encoding.UTF8.GetBytes("AirBridge/session-key/v1"), clientNonce, serverNonce));
+            if (!wasPaired)
+            {
+                var pairedKey = RandomNumberGenerator.GetBytes(32);
+                await WriteEncryptedAsync(writer, sessionKey, JsonSerializer.Serialize(new { type = "pair_key", key = Convert.ToBase64String(pairedKey) }));
+                PairingStore.MarkPaired(pairedKey);
+            }
+            UpdatePairingStatus();
+            SetStatus($"Connected to Android\nAuthenticated, encrypted session\nBLE peer: {(nearby ? "nearby" : "not detected")}");
+            while (true)
+            {
+                if (generation != Volatile.Read(ref pairingGeneration)) break;
+                var frame = await reader.ReadLineAsync();
+                if (frame is null) break;
+                var message = DecryptFrame(frame, sessionKey);
+                using var parsedMessage = JsonDocument.Parse(message);
+                var messageType = parsedMessage.RootElement.TryGetProperty("type", out var typeElement) ? typeElement.GetString() : null;
+                if (messageType == "ping")
+                {
+                    if (TryTakeFile(out var filePath, out var isRetry, out var resumeId, out var attempts))
+                    {
+                        SetTransferActive(true);
+                        try { await SendFileAsync(reader, writer, sessionKey, filePath, resumeId); }
+                        catch (OfferDisconnectedException) when ((!isRetry || resumeId is not null && attempts < 3) && !cancelRequested && generation == Volatile.Read(ref pairingGeneration))
+                        {
+                            lock (queueGate) retryOffer = new RetryOffer(filePath, resumeId, attempts + 1, Environment.TickCount64 + 2000L * (attempts + 1));
+                            throw;
+                        }
+                        catch (ResumeDisconnectedException ex) when (attempts < 3 && !cancelRequested && generation == Volatile.Read(ref pairingGeneration))
+                        {
+                            lock (queueGate) retryOffer = new RetryOffer(filePath, ex.TransferId, attempts + 1, Environment.TickCount64 + 2000L * (attempts + 1));
+                            SetStatus($"Reconnecting to resume {Path.GetFileName(filePath)}");
+                            throw;
+                        }
+                        catch (Exception ex) {
+                            var reason=cancelRequested?"Canceled":$"Send interrupted ({ex.GetType().Name})";
+                            window?.BeginInvoke(()=>Record($"{reason} · {Path.GetFileName(filePath)}",filePath,true));
+                            throw;
+                        }
+                        SetTransferActive(false);
+                    }
+                    await WriteEncryptedAsync(writer, sessionKey, "{\"version\":1,\"type\":\"pong\"}");
+                    while (outgoingClipboard.TryDequeue(out var text))
+                        await WriteEncryptedAsync(writer, sessionKey, JsonSerializer.Serialize(new { version = 1, type = "clipboard.update", text }));
+                }
+                else if (messageType == "clipboard.update")
+                {
+                    if (clipboardSync == true)
+                    {
+                        var text = parsedMessage.RootElement.GetProperty("text").GetString() ?? "";
+                        if (text.Length > 0 && text.Length <= 64 * 1024)
+                        {
+                            lastClipboardText = text;
+                            if (window is not null && !window.IsDisposed) window.BeginInvoke(() =>
+                            {
+                                try { Clipboard.SetText(text); } catch (ExternalException) { }
+                            });
+                        }
+                    }
+                }
+                else if (messageType == "transfer.offer")
+                {
+                    SetTransferActive(true);
+                    await ReceiveFileAsync(reader, writer, sessionKey, parsedMessage.RootElement.Clone());
+                    SetTransferActive(false);
+                }
+            }
+            SetStatus("Android disconnected\nWi-Fi discovery remains active");
+        }
+        catch (Exception e)
+        {
+            if (ownsSession && cancelRequested)
+            {
+                cancelRequested = false;
+                SetStatus("Transfer canceled. Reconnecting to Android…");
+            }
+            else SetStatus($"Peer connection failed: {e.GetType().Name}: {e.Message}");
+        }
+        finally
+        {
+            try
+            {
+                if (ownsSession) SetTransferActive(false);
+                args.Socket.Dispose();
+            }
+            finally
+            {
+                lock (peerGate)
+                {
+                    if (ReferenceEquals(activePeer, args.Socket))
+                    {
+                        activePeer = null;
+                        activePeerFinished = null;
+                    }
+                }
+                finished.TrySetResult();
+            }
+        }
+    }
+
+    private static byte[] Hmac(byte[] key, byte[] value) => HMACSHA256.HashData(key, value);
+
+    private static byte[] Combine(params byte[][] values)
+    {
+        var combined = new byte[values.Sum(value => value.Length)];
+        var offset = 0;
+        foreach (var value in values) { System.Buffer.BlockCopy(value, 0, combined, offset, value.Length); offset += value.Length; }
+        return combined;
+    }
+
+    private static bool IsTransportDisconnect(Exception error) =>
+        error is IOException or COMException or OperationCanceledException or ObjectDisposedException ||
+        global::Windows.Networking.Sockets.SocketError.GetStatus(error.HResult) != SocketErrorStatus.Unknown;
+
+    private static async Task WriteLineAsync(DataWriter writer, string line)
+    {
+        writer.WriteString(line + "\n");
+        await writer.StoreAsync();
+    }
+
+    private static async Task WriteEncryptedAsync(DataWriter writer, byte[] key, string message)
+    {
+        var nonce = RandomNumberGenerator.GetBytes(12);
+        var plaintext = Encoding.UTF8.GetBytes(message);
+        var ciphertext = new byte[plaintext.Length];
+        var tag = new byte[16];
+        using (var aes = new AesGcm(key, 16)) aes.Encrypt(nonce, plaintext, ciphertext, tag, Encoding.UTF8.GetBytes("AirBridge/v1"));
+        await WriteLineAsync(writer, JsonSerializer.Serialize(new { type = "secure", data = Convert.ToBase64String(Combine(nonce, ciphertext, tag)) }));
+    }
+
+    private sealed record ReceiveCheckpoint(string Identity, string Path, DateTime Until, string Id, string Destination, bool Overwrite);
+    private static ReceiveCheckpoint? savedReceive;
+
+    private static void DiscardSavedReceive()
+    {
+        if (Interlocked.Exchange(ref savedReceive, null) is { } saved) TryDeletePartial(saved.Path);
+    }
+
+    private static void ExpireSavedReceive()
+    {
+        var saved = Volatile.Read(ref savedReceive);
+        if (saved is not null && saved.Until <= DateTime.UtcNow &&
+            ReferenceEquals(Interlocked.CompareExchange(ref savedReceive, null, saved), saved))
+            TryDeletePartial(saved.Path);
+    }
+    private static void TryDeletePartial(string path)
+    {
+        try { File.Delete(path); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static async Task ReceiveFileAsync(FrameReader reader, DataWriter writer, byte[] key, JsonElement offer)
+    {
+        var id = offer.GetProperty("id").GetString() ?? throw new InvalidDataException("File offer has no ID");
+        var name = Path.GetFileName(offer.GetProperty("name").GetString() ?? "file");
+        var size = offer.GetProperty("size").GetInt64();
+        var chunkSize = ChunkSize(offer);
+        var expectedHash = offer.GetProperty("sha256").GetString() ?? "";
+        if (!Guid.TryParse(id, out _) || size < 0 || expectedHash.Length != 64)
+            throw new InvalidDataException("File offer is invalid");
+
+        var generation = Volatile.Read(ref pairingGeneration);
+        var resumable = offer.TryGetProperty("resume", out var capability) && capability.ValueKind == JsonValueKind.True;
+        var identity = $"{generation}:{size}:{expectedHash}:{name}";
+        var resumeOnly = offer.TryGetProperty("resumeOnly", out var retry) && retry.ValueKind == JsonValueKind.True;
+        var negotiated = offer.TryGetProperty("autoResume", out var support) && support.ValueKind == JsonValueKind.True;
+        var checkpoint = Interlocked.Exchange(ref savedReceive, null);
+        var automatic = false;
+        string? destination;
+        ReceiveCheckpoint? approved;
+        try
+        {
+            if (checkpoint is not null &&
+                (!resumable || checkpoint.Identity != identity || checkpoint.Until <= DateTime.UtcNow))
+            {
+                TryDeletePartial(checkpoint.Path);
+                checkpoint = null;
+            }
+
+            approved = resumeOnly && negotiated && checkpoint?.Id == id ? checkpoint : null;
+            automatic = checkpoint is null && autoReceive && Directory.Exists(receiveFolder) &&
+                name.Length is > 0 and < 180 && name.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
+                !name.EndsWith(".") && !name.EndsWith(" ");
+            destination = resumeOnly ? approved?.Destination
+                : automatic ? Path.Combine(receiveFolder, Guid.NewGuid().ToString("N") + "-" + name)
+                : await RequestIncomingFileDestinationAsync(name, size);
+            if (destination is null || generation != Volatile.Read(ref pairingGeneration) || cancelRequested)
+            {
+                if (checkpoint is not null) TryDeletePartial(checkpoint.Path);
+                if (!cancelRequested) await WriteEncryptedAsync(writer, key, JsonSerializer.Serialize(new { version = 1, type = "transfer.reject", id }));
+                return;
+            }
+        }
+        catch
+        {
+            if (checkpoint is not null) TryDeletePartial(checkpoint.Path);
+            throw;
+        }
+
+        var temporary = checkpoint?.Path ?? (destination + ".airbridge-" + Guid.NewGuid().ToString("N") + ".part");
+        bool keepPartial = false;
+        long received = 0;
+        try
+        {
+            await using var output = new FileStream(temporary, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 64 * 1024, useAsync: true);
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var prefixBuffer = new byte[64 * 1024];
+            if (output.Length > size) throw new InvalidDataException("Saved file exceeds the offered size");
+            while (true)
+            {
+                var count = await output.ReadAsync(prefixBuffer);
+                if (count == 0) break;
+                hash.AppendData(prefixBuffer, 0, count);
+                received += count;
+            }
+            var prefix = Convert.ToHexString(hash.GetCurrentHash()).ToLowerInvariant();
+            try
+            {
+                await WriteEncryptedAsync(writer, key, JsonSerializer.Serialize(new { version = 1, type = "transfer.accept", id, offset = received, prefix, autoResume = negotiated, maxChunkBytes = chunkSize }));
+            }
+            catch (Exception ex) when (checkpoint is not null && IsTransportDisconnect(ex))
+            {
+                keepPartial = received > 0;
+                throw;
+            }
+            long resumeOffset = received;
+            long started = Environment.TickCount64, nextProgress = 0;
+            var sequence = 0;
+            while (true)
+            {
+                string? next;
+                try { next = await reader.ReadLineAsync(); }
+                catch (Exception ex) when (resumable && IsTransportDisconnect(ex))
+                {
+                    keepPartial = received > 0;
+                    throw;
+                }
+                if (next is null)
+                {
+                    keepPartial = resumable && received > 0;
+                    throw new IOException("Android disconnected during file transfer");
+                }
+                var body = DecryptFrame(next, key);
+                using var record = JsonDocument.Parse(body);
+                var root = record.RootElement;
+                if (root.GetProperty("id").GetString() != id) throw new InvalidDataException("File transfer ID changed mid-stream");
+                var type = root.GetProperty("type").GetString();
+                if (type == "transfer.wait" && negotiated) continue;
+                if (type == "transfer.chunk")
+                {
+                    if (root.GetProperty("sequence").GetInt32() != sequence++) throw new InvalidDataException("File chunk sequence is invalid");
+                    var bytes = Convert.FromBase64String(root.GetProperty("data").GetString() ?? "");
+                    if (bytes.Length > chunkSize || received + bytes.Length > size) throw new InvalidDataException("File chunk exceeds the declared size");
+                    await output.WriteAsync(bytes);
+                    hash.AppendData(bytes);
+                    received += bytes.Length;
+                    if (Environment.TickCount64 >= nextProgress || received == size)
+                    {
+                        nextProgress = Environment.TickCount64 + 250;
+                        Progress(name, received, size, started, resumeOffset);
+                        SetStatus(resumeOffset > 0
+                            ? $"Receiving {name}: {FormatProgress(received, size)} · resumed at {FormatSize(resumeOffset)}"
+                            : $"Receiving {name}: {FormatProgress(received, size)}");
+                    }
+                }
+                else if (type == "transfer.complete")
+                {
+                    var actualHash = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+                    if (received != size || root.GetProperty("size").GetInt64() != size || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(expectedHash.ToLowerInvariant()), Encoding.ASCII.GetBytes(actualHash)))
+                        throw new InvalidDataException("File size or SHA-256 verification failed");
+                    await output.FlushAsync();
+                    await output.DisposeAsync();
+                    File.Move(temporary, destination, approved?.Overwrite ?? !automatic);
+                    await WriteEncryptedAsync(writer, key, JsonSerializer.Serialize(new { version = 1, type = "transfer.complete_ack", id }));
+                    SetStatus($"Received {name} ({FormatSize(size)})\nAuthenticated, encrypted session");
+                    NotifyFileTransfer("File received", $"{name} · {FormatSize(size)} received and verified.",destination,false);
+                    return;
+                }
+                else if (type == "transfer.cancel") throw new IOException("Android cancelled the file transfer");
+                else throw new InvalidDataException("Unexpected file transfer message");
+            }
+        }
+        finally
+        {
+            if (keepPartial && !cancelRequested && generation == Volatile.Read(ref pairingGeneration))
+                {
+                var next = new ReceiveCheckpoint(identity, temporary, DateTime.UtcNow.AddMinutes(10), id, destination, approved?.Overwrite ?? !automatic);
+                var previous = Interlocked.Exchange(ref savedReceive, next);
+                if (previous is not null) TryDeletePartial(previous.Path);
+                if ((cancelRequested || exitRequested || generation != Volatile.Read(ref pairingGeneration)) &&
+                    ReferenceEquals(Interlocked.CompareExchange(ref savedReceive, null, next), next))
+                    TryDeletePartial(next.Path);
+            }
+            else TryDeletePartial(temporary);
+        }
+    }
+
+    private static Task<string?> RequestIncomingFileDestinationAsync(string name, long size)
+    {
+        var decision = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void ShowOffer()
+        {
+            var appWindow = window;
+            if (appWindow is null || appWindow.IsDisposed)
+            {
+                decision.TrySetResult(null);
+                return;
+            }
+
+            TransferToastForm? toast = null;
+            toast = new TransferToastForm(
+                "Incoming file from Android",
+                $"{name} · {FormatSize(size)}",
+                "Choose save location",
+                () =>
+                {
+                    OpenWindow();
+                    using var dialog = new System.Windows.Forms.SaveFileDialog { FileName = name, Title = "Choose where to save the file", InitialDirectory = receiveFolder };
+                    decision.TrySetResult(dialog.ShowDialog(appWindow) == DialogResult.OK ? dialog.FileName : null);
+                    toast?.Close();
+                },
+                dismissAfterMs: 120_000);
+            incomingOfferToast = toast;
+            transferToasts.Add(toast);
+            toast.FormClosed += (_, _) =>
+            {
+                transferToasts.Remove(toast);
+                if (ReferenceEquals(incomingOfferToast, toast)) incomingOfferToast = null;
+                PositionTransferToasts();
+                decision.TrySetResult(null);
+            };
+            PositionTransferToasts();
+            toast.Show();
+        }
+
+        var appWindow = window;
+        if (appWindow is null || appWindow.IsDisposed) decision.TrySetResult(null);
+        else if (appWindow.InvokeRequired) appWindow.BeginInvoke(ShowOffer);
+        else ShowOffer();
+        return decision.Task;
+    }
+
+    private static async Task SendFileAsync(FrameReader reader, DataWriter writer, byte[] key, string path, string? resumeId)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists)
+        {
+            window?.BeginInvoke(()=>Record($"Missing · {info.Name}",path,true));
+            SetStatus("File send skipped: file is missing");
+            return;
+        }
+        var id = resumeId ?? Guid.NewGuid().ToString();
+        string sha256;
+        await using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, useAsync: true))
+            sha256 = Convert.ToHexString(await SHA256.HashDataAsync(source)).ToLowerInvariant();
+        var name = Path.GetFileName(path);
+        try
+        {
+            await WriteEncryptedAsync(writer, key, JsonSerializer.Serialize(new { version = 1, type = "transfer.offer", id, name, size = info.Length, sha256, resume = true, autoResume = true, resumeOnly = resumeId is not null, maxChunkBytes = TransferChunkSize }));
+        }
+        catch (Exception ex) when (IsTransportDisconnect(ex)) { throw new OfferDisconnectedException(); }
+        var negotiated = false;
+        var chunkSize = LegacyChunkSize;
+        long offset = 0;
+        string? prefix = null;
+        while (true)
+        {
+            string line;
+            try { line = await reader.ReadLineAsync() ?? throw new OfferDisconnectedException(); }
+            catch (Exception ex) when (IsTransportDisconnect(ex)) { throw new OfferDisconnectedException(); }
+            using var response = JsonDocument.Parse(DecryptFrame(line, key));
+            var root = response.RootElement;
+            var type = root.GetProperty("type").GetString();
+            if (type == "clipboard.update")
+            {
+                if (clipboardSync == true)
+                {
+                    var text = root.GetProperty("text").GetString() ?? "";
+                    if (text.Length > 0 && text.Length <= 64 * 1024)
+                    {
+                        lastClipboardText = text;
+                        if (window is not null && !window.IsDisposed) window.BeginInvoke(() => { try { Clipboard.SetText(text); } catch (ExternalException) { } });
+                    }
+                }
+                continue;
+            }
+            if (root.GetProperty("id").GetString() != id) throw new InvalidDataException("Android responded to a different file offer");
+            if (type == "transfer.reject") { window?.BeginInvoke(()=>Record($"Declined · {name}",path,true)); SetStatus($"Android declined {name}"); return; }
+            if (type == "transfer.accept")
+            {
+                chunkSize = ChunkSize(root);
+                negotiated = root.TryGetProperty("autoResume", out var support) && support.ValueKind == JsonValueKind.True;
+                offset = root.TryGetProperty("offset", out var savedOffset) ? savedOffset.GetInt64() : 0;
+                prefix = root.TryGetProperty("prefix", out var savedPrefix) ? savedPrefix.GetString() : null;
+                break;
+            }
+            throw new InvalidDataException("Unexpected Android file-transfer response");
+        }
+
+        await using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, chunkSize, useAsync: true))
+        {
+            var buffer = new byte[chunkSize];
+            var sequence = 0;
+            if (offset < 0 || offset > info.Length) throw new InvalidDataException("Invalid resume offset");
+            if (offset > 0)
+            {
+                using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                while (source.Position < offset)
+                {
+                    var count = await source.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, offset - source.Position)));
+                    if (count == 0) throw new IOException("Source changed during transfer");
+                    digest.AppendData(buffer, 0, count);
+                }
+                if (!string.Equals(prefix, Convert.ToHexString(digest.GetHashAndReset()), StringComparison.OrdinalIgnoreCase))
+                {
+                    await WriteEncryptedAsync(writer, key, JsonSerializer.Serialize(new { version = 1, type = "transfer.cancel", id }));
+                    throw new IOException("Saved data did not match the selected file. Send it again to start over.");
+                }
+            }
+            long sent = offset;
+            canPauseSend = negotiated;
+            window?.BeginInvoke(() => refreshUi?.Invoke());
+            long started = Environment.TickCount64, nextProgress = 0;
+            while (true)
+            {
+                while (sendPaused && !cancelRequested)
+                {
+                    try
+                    {
+                        await WriteEncryptedAsync(writer, key, JsonSerializer.Serialize(new { version = 1, type = "transfer.wait", id }));
+                        for (var i = 0; i < 10 && sendPaused && !cancelRequested; i++) await Task.Delay(100);
+                    }
+                    catch (Exception ex) when (IsTransportDisconnect(ex))
+                    {
+                        throw new ResumeDisconnectedException(id, ex);
+                    }
+                }
+                var count = await source.ReadAsync(buffer);
+                if (count == 0) break;
+                sent += count;
+                try {
+                await WriteEncryptedAsync(writer, key, JsonSerializer.Serialize(new { version = 1, type = "transfer.chunk", id, sequence = sequence++, data = Convert.ToBase64String(buffer, 0, count) }));
+                }
+                catch (Exception ex) when (negotiated && IsTransportDisconnect(ex))
+                {
+                    throw new ResumeDisconnectedException(id, ex);
+                }
+                if (Environment.TickCount64 >= nextProgress || sent == info.Length)
+                {
+                    nextProgress = Environment.TickCount64 + 250;
+                    Progress(name, sent, info.Length, started, offset);
+                    SetStatus(offset > 0
+                        ? $"Sending {name}: {FormatProgress(sent, info.Length)} · resumed at {FormatSize(offset)}"
+                        : $"Sending {name}: {FormatProgress(sent, info.Length)}");
+                }
+            }
+            if (sent != info.Length) throw new IOException("The selected file changed during transfer");
+        }
+        try
+        {
+            await WriteEncryptedAsync(writer, key, JsonSerializer.Serialize(new { version = 1, type = "transfer.complete", id, size = info.Length }));
+        }
+        catch (Exception ex) when (negotiated && IsTransportDisconnect(ex))
+        {
+            throw new ResumeDisconnectedException(id, ex);
+        }
+        var ackLine = await reader.ReadLineAsync() ?? throw new IOException("Android disconnected before confirming the file");
+        using var ack = JsonDocument.Parse(DecryptFrame(ackLine, key));
+        if (ack.RootElement.GetProperty("type").GetString() != "transfer.complete_ack" || ack.RootElement.GetProperty("id").GetString() != id)
+            throw new InvalidDataException("Android did not confirm the file");
+        SetStatus($"Sent {name} ({FormatSize(info.Length)})\nAuthenticated, encrypted session");
+        NotifyFileTransfer("File sent", $"{name} · {FormatSize(info.Length)} sent to Android.",path,true);
+    }
+
+    private static string DecryptFrame(string frame, byte[] key)
+    {
+        using var json = JsonDocument.Parse(frame);
+        if (json.RootElement.GetProperty("type").GetString() != "secure") throw new InvalidDataException("Encrypted message required");
+        var bytes = Convert.FromBase64String(json.RootElement.GetProperty("data").GetString() ?? "");
+        if (bytes.Length < 28) throw new InvalidDataException("Encrypted message is too short");
+        var plaintext = new byte[bytes.Length - 28];
+        using (var aes = new AesGcm(key, 16)) aes.Decrypt(bytes.AsSpan(0, 12), bytes.AsSpan(12, plaintext.Length), bytes.AsSpan(bytes.Length - 16, 16), plaintext, Encoding.UTF8.GetBytes("AirBridge/v1"));
+        return Encoding.UTF8.GetString(plaintext);
+    }
+
+    private static void UpdatePairingStatus()
+    {
+        var paired = PairingStore.IsPaired;
+        var secret = Encoding.ASCII.GetString(pairingSecret);
+        var value = paired ? "Already paired" : $"{secret[..4]}  {secret[4..]}";
+        var instruction = paired
+            ? "This computer is paired. Reset pairing to connect a different phone."
+            : "Enter this temporary code in AirBridge on your Android phone.";
+        void Apply()
+        {
+            pairingStatus=value;
+            pairingInstructions=instruction;
+            refreshUi?.Invoke();
+        }
+        if (window?.InvokeRequired==true) window.BeginInvoke(Apply);
+        else Apply();
+    }
+
+    private sealed class FrameReader(IInputStream stream) : IDisposable
+    {
+        private readonly DataReader reader = new(stream) { InputStreamOptions = InputStreamOptions.Partial };
+        private readonly byte[] fullBlock = new byte[64 * 1024];
+        private readonly MemoryStream line = new();
+        private byte[] block = [];
+        private int cursor;
+
+        public async Task<string?> ReadLineAsync()
+        {
+            line.SetLength(0);
+            while (true)
+            {
+                if (cursor == block.Length)
+                {
+                    var size = (int)await reader.LoadAsync((uint)fullBlock.Length);
+                    if (size == 0) return null;
+                    block = size == fullBlock.Length ? fullBlock : new byte[size];
+                    reader.ReadBytes(block);
+                    cursor = 0;
+                }
+                var newline = Array.IndexOf(block, (byte)'\n', cursor);
+                var end = newline < 0 ? block.Length : newline;
+                if (line.Length + end - cursor > MaxFrameBytes)
+                    throw new InvalidDataException("Peer message exceeded the frame limit");
+                line.Write(block, cursor, end - cursor);
+                cursor = newline < 0 ? end : end + 1;
+                if (newline >= 0)
+                    return Encoding.UTF8.GetString(line.GetBuffer(), 0, (int)line.Length).TrimEnd('\r');
+            }
+        }
+
+        public void Dispose()
+        {
+            reader.Dispose();
+            line.Dispose();
+        }
+    }
+
+    private static void StartBle()
+    {
+        try
+        {
+            var advertisement = new BluetoothLEAdvertisement();
+            advertisement.ServiceUuids.Add(ServiceUuid);
+            publisher = new BluetoothLEAdvertisementPublisher(advertisement);
+            publisher.Start();
+            watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Active };
+            watcher.Received += (_, args) =>
+            {
+                if (!args.Advertisement.ServiceUuids.Contains(ServiceUuid)) return;
+                nearby = true;
+                SetStatus("Wi-Fi TCP listener active\nAirBridge BLE peer detected");
+            };
+            watcher.Start();
+        }
+        catch (Exception e) { SetStatus($"BLE unavailable: {e.Message}\nWi-Fi TCP listening on port 42873"); }
+    }
+
+    private static void SetStatus(string value)
+    {
+        void Apply()
+        {
+            var lines = value.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            status = lines.Length > 1 ? $"{lines[0]} · {lines[1]}" : value;
+            var lower = value.ToLowerInvariant();
+            if (lower.Contains("connected to android"))
+                wifiStatus="CONNECTED";
+            else if (lower.Contains("wifi discovery active") || lower.Contains("wifi tcp listener active"))
+                wifiStatus="LISTENING";
+            else if (lower.Contains("wifi discovery failed"))
+                wifiStatus="UNAVAILABLE";
+            else if (lower.Contains("disconnected") || lower.Contains("retry"))
+                wifiStatus="RECONNECTING";
+            if (lower.Contains("ble unavailable"))
+                bleStatus="UNAVAILABLE";
+            else if (nearby || lower.Contains("ble peer detected"))
+                bleStatus="READY · NEARBY";
+            refreshUi?.Invoke();
+        }
+        if (window?.InvokeRequired==true) window.BeginInvoke(Apply);
+        else Apply();
+    }
+
+    private static void NotifyFileTransfer(string title, string message,string path,bool outgoing)
+    {
+        var appWindow = window;
+        if (appWindow is null || appWindow.IsDisposed) return;
+        void Show()
+        {
+            unreadTransferCount++;
+            RefreshNotificationBadge();
+            Record($"{title} · {message}",path,outgoing);
+            var toast = new TransferToastForm(title, message);
+            transferToasts.Add(toast);
+            toast.FormClosed += (_, _) => { transferToasts.Remove(toast); PositionTransferToasts(); };
+            PositionTransferToasts();
+            toast.Show();
+        }
+        if (appWindow.InvokeRequired) appWindow.BeginInvoke(Show);
+        else Show();
+    }
+
+    private static void SetTransferActive(bool active)
+    {
+        if (!active) { canPauseSend = false; sendPaused = false; }
+        transferActive = active;
+        var appWindow = window;
+        if (appWindow is null || appWindow.IsDisposed) return;
+        void Update()
+        {
+            if(!active){meter=0;speed="";}
+            refreshUi?.Invoke();
+        }
+        if (appWindow.InvokeRequired) appWindow.BeginInvoke(Update);
+        else Update();
+    }
+
+    private static void CancelCurrentTransfer()
+    {
+        if (!transferActive) return;
+        cancelRequested = true;
+        DiscardSavedReceive();
+        ClearSendQueue();
+        SetStatus("Canceling transfer and deleting partial data…");
+        incomingOfferToast?.Close();
+        activePeer?.Dispose();
+    }
+
+    private static void RefreshNotificationBadge()
+    {
+        var next = BuildTrayIcon(unreadTransferCount);
+        var previous = trayIcon;
+        trayIcon = next;
+        if (tray is not null)
+        {
+            tray.Icon = next;
+            tray.Text = unreadTransferCount == 0 ? "AirBridge" : $"AirBridge · {Math.Min(unreadTransferCount, 999)} new file alert(s)";
+        }
+        if (window is { IsDisposed: false }) window.Icon = next;
+        previous?.Dispose();
+    }
+
+    private static void PositionTransferToasts()
+    {
+        var area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 720);
+        var visible = transferToasts.Where(toast => !toast.IsDisposed).ToList();
+        for (var index = 0; index < visible.Count; index++)
+        {
+            var toast = visible[index];
+            toast.Location = new Point(area.Right - toast.Width - 20, area.Bottom - toast.Height - 20 - index * (toast.Height + 8));
+        }
+    }
+
+    private sealed class TransferToastForm : Form
+    {
+        public TransferToastForm(string title, string message, string? actionLabel = null, Action? onAction = null, int dismissAfterMs = 7000)
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            TopMost = true;
+            Size = new Size(370, actionLabel is null ? 108 : 140);
+            BackColor = Color.White;
+            Font = new Font("Segoe UI", 9f);
+
+            var accent = new Panel { Dock = DockStyle.Left, Width = 4, BackColor = Color.FromArgb(37, 99, 235) };
+            var heading = new Label { Text = title, Location = new Point(18, 14), Size = new Size(292, 24), Font = new Font("Segoe UI Semibold", 10f), ForeColor = Color.FromArgb(15, 23, 42) };
+            var detail = new Label { Text = message, Location = new Point(18, 43), Size = new Size(328, actionLabel is null ? 48 : 38), Font = new Font("Segoe UI", 9f), ForeColor = Color.FromArgb(71, 85, 105), AutoEllipsis = true };
+            var close = new Button { Text = "×", Location = new Point(338, 8), Size = new Size(24, 24), FlatStyle = FlatStyle.Flat, BackColor = Color.White, ForeColor = Color.FromArgb(100, 116, 139), Font = new Font("Segoe UI", 12f), TabStop = false };
+            close.FlatAppearance.BorderSize = 0;
+            close.Click += (_, _) => Close();
+            Controls.AddRange([accent, heading, detail, close]);
+            if (actionLabel is not null && onAction is not null)
+            {
+                var action = new Button { Text = actionLabel, Location = new Point(18, 88), Size = new Size(176, 30), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(239, 246, 255), ForeColor = Color.FromArgb(29, 78, 216), Font = new Font("Segoe UI Semibold", 9f) };
+                action.Click += (_, _) => onAction();
+                heading.Click += (_, _) => onAction();
+                detail.Click += (_, _) => onAction();
+                Click += (_, _) => onAction();
+                Controls.Add(action);
+            }
+            Paint += (_, e) => { using var border = new Pen(Color.FromArgb(203, 213, 225)); e.Graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1); };
+            if (dismissAfterMs > 0)
+            {
+                var dismiss = new System.Windows.Forms.Timer { Interval = dismissAfterMs };
+                dismiss.Tick += (_, _) => Close();
+                FormClosed += (_, _) => dismiss.Dispose();
+                Shown += (_, _) => dismiss.Start();
+            }
+        }
+
+        protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var parameters = base.CreateParams;
+                parameters.ExStyle |= 0x00000080 | 0x00000008 | 0x08000000;
+                return parameters;
+            }
+        }
+    }
+
+
+    private static void Stop()
+    {
+        DiscardSavedReceive();
+        watcher?.Stop();
+        publisher?.Stop();
+        activePeer?.Dispose();
+        listener?.Dispose();
+        listener = null;
+        service = null;
+        if (tray is not null) { tray.Visible = false; tray.Dispose(); }
+        trayIcon?.Dispose();
+    }
+}
