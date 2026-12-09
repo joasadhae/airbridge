@@ -116,6 +116,7 @@ internal static class Program
     private static int pairingGeneration;
     private static int failedPairingAttempts;
     private static volatile bool clipboardSync;
+    private static volatile bool clipboardReceive;
     private static System.Drawing.Icon? trayIcon;
     private static readonly ConcurrentQueue<string> outgoingClipboard = new();
     private static readonly ConcurrentQueue<string> outgoingFiles = new();
@@ -220,6 +221,7 @@ internal static class Program
         const string settingsKey = @"HKEY_CURRENT_USER\Software\AirBridge";
         var view = new Dashboard();
         clipboardSync=Microsoft.Win32.Registry.GetValue(settingsKey,"ClipboardSync",1) is not 0;
+        clipboardReceive = Microsoft.Win32.Registry.GetValue(settingsKey, "ClipboardReceive", clipboardSync ? 1 : 0) is not 0;
         var clipboardTimer = new System.Windows.Forms.Timer { Interval = 700 };
         view.Sync.Click += (_, _) =>
         {
@@ -258,6 +260,16 @@ internal static class Program
         };
         view.Cancel.Click+=(_,_)=>CancelCurrentTransfer();
         view.Sync.IsChecked=clipboardSync;
+        view.ReceiveSync.IsChecked = clipboardReceive;
+        view.ReceiveSync.Click += (_, _) =>
+        {
+            clipboardReceive = view.ReceiveSync.IsChecked == true;
+            try { Microsoft.Win32.Registry.SetValue(settingsKey, "ClipboardReceive", clipboardReceive ? 1 : 0); }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+            {
+                SetStatus("Clipboard preference could not be saved for the next launch.");
+            }
+        };
 
         if (Microsoft.Win32.Registry.GetValue(settingsKey, "ReceiveFolder", null) is string savedFolder && Directory.Exists(savedFolder)) receiveFolder = savedFolder;
         view.Automatic.Click+=(_,_)=>autoReceive=view.Automatic.IsChecked==true;
@@ -702,7 +714,7 @@ internal static class Program
                 }
                 else if (messageType == "clipboard.update")
                 {
-                    if (clipboardSync == true)
+                    if (clipboardReceive)
                     {
                         var text = parsedMessage.RootElement.GetProperty("text").GetString() ?? "";
                         if (text.Length > 0 && text.Length <= 64 * 1024)

@@ -59,7 +59,7 @@ Open **Transfers** for the queue and history. Use **Pause sending** on the sendi
 ## Share clipboard text
 
 - **Windows to Android:** In Windows **Overview**, **Send copied text to Android** starts enabled. On Android, turn on **Settings → Receive clipboard from PC** to accept incoming text.
-- **Android to Windows:** Turn on **Auto-send clipboard text** in Android **Settings**, then return to AirBridge after copying. You can also use **Send current clipboard** or share text to **AirBridge** from another app. Keep clipboard sync enabled on Windows to receive it.
+- **Android to Windows:** Turn on **Auto-send clipboard text** in Android **Settings**, then return to AirBridge after copying. You can also use **Send current clipboard** or share text to **AirBridge** from another app. Turn on **Receive copied text from Android** on the Windows **Clipboard** page.
 
 Android restricts clipboard reads while another app is in front. Turn off clipboard sharing before copying passwords, recovery codes, or other sensitive text.
 

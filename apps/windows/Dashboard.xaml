@@ -134,7 +134,11 @@
         <TextBlock Foreground="#ACBAD4" Text="Share copied text with your paired phone over your local network."/>
         <Border Background="#171E31" CornerRadius="12" Padding="14" Margin="0,16,0,8">
             <StackPanel><CheckBox x:Name="Sync" Content="Send copied text to Android" Margin="0,0,0,6"/>
-            <TextBlock Foreground="#ACBAD4" Text="Text is shared while the devices are connected."/></StackPanel>
+                        <TextBlock Foreground="#ACBAD4" Text="Text is shared while the devices are connected."/>
+            <Separator Background="#394764" Margin="0,14"/>
+            <CheckBox x:Name="ReceiveSync" Content="Receive copied text from Android" Margin="0,0,0,6"/>
+            <TextBlock Foreground="#ACBAD4" Text="Accept text shared from your paired phone."/>
+            </StackPanel>
         </Border>
         <TextBlock Foreground="#ACBAD4" Text="Pause sharing before copying sensitive text."/>
     </StackPanel></Border>
