@@ -189,6 +189,7 @@ class AirBridgeService : Service() {
                                             if (pairedKey.size != 32) throw IOException("Invalid paired key")
                                             PairingStore.save(this@AirBridgeService, pairedKey)
                                         }
+                                        TransferMeter.connected.value = true
                                         updateNotification("Connected to Windows")
                                         while (!Thread.currentThread().isInterrupted) {
                                             Thread.sleep(5000)
@@ -331,9 +332,11 @@ class AirBridgeService : Service() {
                                         }
                                     }
                                 } catch (error: InterruptedException) {
+                                    TransferMeter.connected.value = false
                                     Thread.currentThread().interrupt()
                                     break
                                 } catch (error: Exception) {
+                                    TransferMeter.connected.value = false
                                     if (cancellationRequested) {
                                         cancellationRequested = false
                                         TransferMeter.live.value = null
@@ -821,6 +824,7 @@ class AirBridgeService : Service() {
 
     override fun onDestroy() {
         stopping = true
+        TransferMeter.connected.value = false
         savedReceive.getAndSet(null)?.let(::deleteCheckpoint)
         synchronized(queueGate) {
             retryOffer = null
@@ -893,6 +897,7 @@ private fun formatTransferProgress(done: Long, total: Long): String {
 
 internal class TransferMeter {
     companion object {
+        val connected = androidx.compose.runtime.mutableStateOf(false)
         val live = androidx.compose.runtime.mutableStateOf<Pair<Float,String>?>(null)
         val queueNames = androidx.compose.runtime.mutableStateOf(emptyList<String>())
         val canPauseSend = androidx.compose.runtime.mutableStateOf(false)

@@ -34,6 +34,7 @@ internal static class Program
     private static BluetoothLEAdvertisementPublisher? publisher;
     private static StreamSocketListener? listener;
     private static StreamSocket? activePeer;
+    private static bool authenticatedPeer;
     private static readonly object peerGate = new();
     private static TaskCompletionSource? activePeerFinished;
     private static Action? refreshUi;
@@ -281,7 +282,7 @@ internal static class Program
         view.Reset.Click+=(_,_)=>Reset();
         void RefreshDashboard(){
             view.Status.Text=status;
-            view.Connection.Text=wifiStatus;
+            lock (peerGate) view.Connection.Text = authenticatedPeer ? "CONNECTED" : wifiStatus == "UNAVAILABLE" ? "UNAVAILABLE" : "WAITING";
             view.Nearby.Text="Bluetooth presence   ·   "+bleStatus;
             view.Code.Text=pairingStatus;
             view.Hint.Text=pairingInstructions;
@@ -598,6 +599,7 @@ internal static class Program
                 previousPeer = activePeer;
                 previousFinished = activePeerFinished?.Task ?? Task.CompletedTask;
                 activePeer = args.Socket;
+                authenticatedPeer = false;
                 activePeerFinished = finished;
             }
             previousPeer?.Dispose();
@@ -613,6 +615,7 @@ internal static class Program
             var sessionKey = Hmac(secret, Combine(Encoding.UTF8.GetBytes("AirBridge/session-key/v1"), clientNonce, serverNonce));
             if (newKey is not null)
                 await WriteEncryptedAsync(writer, sessionKey, JsonSerializer.Serialize(new { type = "pair_key", key = Convert.ToBase64String(newKey) }));
+            lock (peerGate) authenticatedPeer = ReferenceEquals(activePeer, args.Socket);
             UpdatePairingStatus();
             SetStatus($"Connected to Android\nAuthenticated, encrypted session\nBLE peer: {(nearby ? "nearby" : "not detected")}");
             while (true)
@@ -698,9 +701,11 @@ internal static class Program
                     if (ReferenceEquals(activePeer, args.Socket))
                     {
                         activePeer = null;
+                        authenticatedPeer = false;
                         activePeerFinished = null;
                     }
                 }
+                if (ownsSession) SetStatus(status);
                 if (slotHeld) pairingSlots.Release();
                 finished.TrySetResult();
             }

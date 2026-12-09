@@ -357,7 +357,7 @@ private fun AirBridgeHome(
     onDeclineIncoming: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val connected = connectionStatus == "Connected to Windows"
+    val connected = TransferMeter.connected.value
     var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Home") }
     val headerMotion = TopAppBarDefaults.enterAlwaysScrollBehavior()
     Scaffold(
