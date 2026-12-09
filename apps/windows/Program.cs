@@ -50,6 +50,12 @@ internal static class Program
     private sealed record Entry(string Label, string? Path=null, bool Outgoing=false)
     {
         [System.Text.Json.Serialization.JsonIgnore]
+        public string FileName => Path is null ? Label : System.IO.Path.GetFileName(Path);
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string Details => Path is null ? "" : Label;
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string FileType => Path is null ? "" : (System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant() is { Length: > 0 } extension ? extension[..Math.Min(extension.Length, 3)] : "FILE");
+        [System.Text.Json.Serialization.JsonIgnore]
         public bool HasError => Label.Contains("interrupted", StringComparison.OrdinalIgnoreCase)
             || Label.Contains("failed", StringComparison.OrdinalIgnoreCase)
             || Label.Contains("declined", StringComparison.OrdinalIgnoreCase);

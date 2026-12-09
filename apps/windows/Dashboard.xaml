@@ -83,7 +83,16 @@
                 <Border x:Name="historyCard" Style="{StaticResource card}" Padding="18" Margin="0,0,0,10">
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <TextBlock Text="{Binding Label}" Foreground="#E4EAF8" Margin="0,0,12,0"/>
+                                                <Grid Margin="0,0,12,0">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="48"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                            <Border Background="#252B55" CornerRadius="12" Width="40" Height="40" HorizontalAlignment="Left" VerticalAlignment="Top">
+                                <TextBlock Text="{Binding FileType}" FontFamily="Consolas" FontWeight="SemiBold" Foreground="#A4A6FF" FontSize="12" HorizontalAlignment="Center"/>
+                            </Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" Foreground="#F3F6FF"/>
+                                <TextBlock Text="{Binding Details}" Foreground="#9EACC6" FontSize="12" Margin="0,4,0,0"/>
+                            </StackPanel>
+                        </Grid>
                         <StackPanel x:Name="actions" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="action" Style="{StaticResource iconButton}" Content="&#xE8A7;" ToolTip="Open with…" AutomationProperties.Name="Open file with"/>
                             <Button Tag="folder" Style="{StaticResource iconButton}" Content="&#xE8B7;" ToolTip="Show in folder" AutomationProperties.Name="Show in folder"/>

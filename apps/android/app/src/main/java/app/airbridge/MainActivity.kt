@@ -451,10 +451,9 @@ private fun AirBridgeHome(
                         SignalPill("BLE presence", "Not detected", Color(0xFF1D4ED8), Modifier.weight(1f))
                     }
                     Text(connectionStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    AuroraButton(onClick = onSendFile, enabled = backgroundEnabled,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Send files") }
                 }
-
-                AuroraButton(onClick = onSendFile, enabled = backgroundEnabled,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Send a file") }
                 AirBridgeCard {
                     PreferenceRow("Clipboard sync", "Send copied text when AirBridge is open.", clipboardAutoSend, onClipboardAutoSend)
                     Text("Android checks clipboard text while AirBridge is in front.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
