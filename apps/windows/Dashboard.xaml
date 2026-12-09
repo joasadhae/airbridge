@@ -23,7 +23,7 @@
 <Style x:Key="heading" TargetType="TextBlock"><Setter Property="FontSize" Value="19"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,10"/></Style>
 </UserControl.Resources>
 <Grid><Grid.Background><RadialGradientBrush Center=".8,0" GradientOrigin=".8,0" RadiusX=".9" RadiusY=".85"><GradientStop Color="#19254C" Offset="0"/><GradientStop Color="#080B14" Offset="1"/></RadialGradientBrush></Grid.Background>
-<Grid.ColumnDefinitions><ColumnDefinition Width="198"/><ColumnDefinition/></Grid.ColumnDefinitions>
+<Grid.ColumnDefinitions><ColumnDefinition Width="218"/><ColumnDefinition/></Grid.ColumnDefinitions>
 <Border Background="#DD0E1423" BorderBrush="#25304A" BorderThickness="0,0,1,0" Padding="17,27,9,24"><DockPanel>
 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,0,0,36"><Border Background="{StaticResource brand}" CornerRadius="10" Padding="9"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE772;" FontSize="20"/></Border><TextBlock Text="AirBridge" Margin="10,0" FontWeight="SemiBold" FontSize="21"/></StackPanel>
 <TextBlock DockPanel.Dock="Bottom" Foreground="#65DFCA" Margin="10" Text="●   Local network only"/>
@@ -105,8 +105,8 @@
                                 <TextBlock Text="{Binding FileType}" FontFamily="Consolas" FontWeight="SemiBold" Foreground="#A4A6FF" FontSize="12" HorizontalAlignment="Center"/>
                             </Border>
                             <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" Foreground="#F3F6FF"/>
-                                <TextBlock Text="{Binding Details}" Foreground="#9EACC6" FontSize="12" Margin="0,4,0,0"/>
+                                <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" Foreground="#F3F6FF" TextTrimming="CharacterEllipsis" ToolTip="{Binding FileName}"/>
+                                <TextBlock Text="{Binding Details}" Foreground="#9EACC6" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap" ToolTip="{Binding Details}"/>
                             </StackPanel>
                         </Grid>
                         <StackPanel x:Name="actions" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
