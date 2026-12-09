@@ -603,6 +603,22 @@ private fun AirBridgeHome(
 
             }
             if (page == "Settings") {
+                val settingsContext = androidx.compose.ui.platform.LocalContext.current
+                val settingsPreferences = remember { settingsContext.getSharedPreferences("airbridge", android.content.Context.MODE_PRIVATE) }
+                var startAfterReboot by remember { mutableStateOf(settingsPreferences.getBoolean("start_after_reboot", true)) }
+                AirBridgeCard {
+                    Text("Battery settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Allow background battery use so AirBridge can stay available when the screen locks.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = {
+                        runCatching {
+                            settingsContext.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.fromParts("package", settingsContext.packageName, null)))
+                        }.onFailure {
+                            android.widget.Toast.makeText(settingsContext, "Could not open app settings", android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }) { Text("Open app settings") }
+                }
                 AirBridgeCard {
                     PreferenceRow(
                         "Background connectivity",
@@ -611,6 +627,12 @@ private fun AirBridgeHome(
                         { enabled -> if (enabled) onStart() else onStop() },
                         enabled = paired
                     )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .65f))
+                    PreferenceRow("Start after device reboot", "Resume active background connectivity after a restart.",
+                        startAfterReboot, { enabled ->
+                            startAfterReboot = enabled
+                            settingsPreferences.edit().putBoolean("start_after_reboot", enabled).apply()
+                        })
                     if (status != "AirBridge is stopped" && !status.contains("File", true) && !status.contains("transfer", true)) StatusNote(status)
                 }
 
