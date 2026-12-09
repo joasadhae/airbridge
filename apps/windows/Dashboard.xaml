@@ -38,6 +38,24 @@
 </Border>
 <Border Style="{StaticResource card}"><StackPanel><DockPanel><Border DockPanel.Dock="Right" Background="#142D38" CornerRadius="14" Padding="12,6"><TextBlock x:Name="Connection" Foreground="#74E3CE"/></Border><TextBlock Text="Android phone" FontSize="22" FontWeight="SemiBold"/></DockPanel><TextBlock x:Name="Status" Foreground="#BCC9E3" Margin="0,12,0,21"/><WrapPanel><Button x:Name="Send" Background="{StaticResource brand}" Content="Send files"/><Button x:Name="Folder" Content="Open receive folder"/></WrapPanel><TextBlock Foreground="#9FADCA" Margin="0,12,0,0" Text="Or drop files anywhere in this window."/></StackPanel></Border>
 
+<Grid Margin="0,0,0,16">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+    <Border BorderBrush="#506489" BorderThickness="1" CornerRadius="18" Padding="20" Margin="0,0,8,0" Background="#99111625">
+        <StackPanel HorizontalAlignment="Center">
+            <TextBlock Text="&#xE898;" FontFamily="Segoe MDL2 Assets" FontSize="24" Foreground="#83A8FF" HorizontalAlignment="Center"/>
+            <TextBlock Text="Drop files here to send" FontWeight="SemiBold" Margin="0,10,0,4" HorizontalAlignment="Center"/>
+            <TextBlock Text="Or choose files from your computer" Foreground="#ACBAD4" HorizontalAlignment="Center"/>
+            <Button x:Name="DropChoose" Content="Choose files" Background="{StaticResource brand}" HorizontalAlignment="Center" Margin="0,12,0,0"/>
+        </StackPanel>
+    </Border>
+    <Border Grid.Column="1" Style="{StaticResource card}" Margin="8,0,0,0" Padding="20">
+        <StackPanel>
+            <TextBlock Text="Clipboard sync" Style="{StaticResource heading}"/>
+            <TextBlock Text="Share copied text with your paired phone on the local network." Foreground="#ACBAD4"/>
+            <Button x:Name="OpenClipboard" Content="Clipboard settings" HorizontalAlignment="Left" Margin="0,12,0,0"/>
+        </StackPanel>
+    </Border>
+</Grid>
 <TextBlock x:Name="Nearby" Foreground="#ACBAD4"/></StackPanel>
 <StackPanel Visibility="Collapsed">
     <Button x:Name="Choose" Content="Choose files" HorizontalAlignment="Left" Background="{StaticResource brand}" Margin="0,0,0,16"/>

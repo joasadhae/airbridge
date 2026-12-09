@@ -243,6 +243,8 @@ internal static class Program
         window.Controls.Add(new System.Windows.Forms.Integration.ElementHost { Dock=DockStyle.Fill, Child=view });
         view.Send.Click+=(_,_)=>ChooseFile();
         view.Choose.Click+=(_,_)=>ChooseFile();
+        view.DropChoose.Click+=(_,_)=>ChooseFile();
+        view.OpenClipboard.Click+=(_,_)=>view.OpenClipboardPage();
         view.PauseSend.Click += (_, _) =>
         {
             if (canPauseSend) sendPaused = !sendPaused;

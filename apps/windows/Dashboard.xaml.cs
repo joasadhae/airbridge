@@ -14,6 +14,7 @@ public partial class Dashboard : W.Controls.UserControl
         }
         Navigate(0);
     }
+    public void OpenClipboardPage() => Navigate(2);
     void Navigate(int index)
     {
         Title.Text=new[]{"Overview","Transfers","Clipboard","Devices & pairing","Settings"}[index];

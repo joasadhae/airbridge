@@ -357,6 +357,7 @@ private fun AirBridgeHome(
     onDeclineIncoming: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var pairingMode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("QR") }
     val connected = TransferMeter.connected.value
     var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Home") }
     val headerMotion = TopAppBarDefaults.enterAlwaysScrollBehavior()
@@ -414,16 +415,24 @@ private fun AirBridgeHome(
                 AirBridgeCard {
                     Text("Connect to your Windows PC", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text("Keep both devices on the same Wi-Fi. Scan the one-time QR code or use a temporary manual code from Windows.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                    OutlinedTextField(
-                        value = pairingCode,
-                        onValueChange = onPairingCodeChange,
-                        label = { Text("8-digit pairing code") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    OutlinedButton(onClick=scan) { Text("Scan Windows QR code") }
-                    AuroraButton(onClick = onPair, enabled = pairingCode.length == 8, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Pair devices") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { pairingMode = "QR" }, modifier = Modifier.weight(1f), enabled = pairingMode != "QR") { Text("Scan QR") }
+                        OutlinedButton(onClick = { pairingMode = "Code" }, modifier = Modifier.weight(1f), enabled = pairingMode != "Code") { Text("8-digit code") }
+                    }
+                    if (pairingMode == "QR") {
+                        Text("Open Pairing on Windows and show the QR code.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        AuroraButton(onClick = scan, enabled = true, modifier = Modifier.fillMaxWidth()) { Text("Scan Windows QR code") }
+                    } else {
+                        OutlinedTextField(
+                            value = pairingCode,
+                            onValueChange = onPairingCodeChange,
+                            label = { Text("8-digit pairing code") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        AuroraButton(onClick = onPair, enabled = pairingCode.length == 8, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Pair devices") }
+                    }
                 }
             } else if (page == "Home") {
                 AirBridgeCard {
@@ -445,8 +454,18 @@ private fun AirBridgeHome(
 
                 AuroraButton(onClick = onSendFile, enabled = backgroundEnabled,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Send a file") }
-                if (TransferMeter.live.value != null) {
-                    TextButton(onClick = { page = "Transfers" }) { Text("View active transfer") }
+                AirBridgeCard {
+                    PreferenceRow("Clipboard sync", "Send copied text when AirBridge is open.", clipboardAutoSend, onClipboardAutoSend)
+                    Text("Android checks clipboard text while AirBridge is in front.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!clipboardAutoSend) OutlinedButton(onClick = onManualClipboardSend, enabled = backgroundEnabled, modifier = Modifier.fillMaxWidth()) { Text("Send current clipboard") }
+                }
+                TransferMeter.live.value?.let { (fraction, label) ->
+                    AirBridgeCard {
+                        Text("Active transfer", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(label, style = MaterialTheme.typography.bodySmall)
+                        androidx.compose.material3.LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                        TextButton(onClick = { page = "Transfers" }) { Text("View transfer") }
+                    }
                 }
             }
             }
