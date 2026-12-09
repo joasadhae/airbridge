@@ -603,6 +603,17 @@ private fun AirBridgeHome(
 
             }
             if (page == "Settings") {
+                AirBridgeCard {
+                    PreferenceRow(
+                        "Background connectivity",
+                        if (backgroundEnabled) "Foreground service active" else "Keep AirBridge ready in the background",
+                        backgroundEnabled,
+                        { enabled -> if (enabled) onStart() else onStop() },
+                        enabled = paired
+                    )
+                    if (status != "AirBridge is stopped" && !status.contains("File", true) && !status.contains("transfer", true)) StatusNote(status)
+                }
+
                 if (paired) AirBridgeCard {
                     Text("Receiving files", style = MaterialTheme.typography.titleMedium)
                     Text("Choose a folder to save incoming files from the paired PC automatically.")
@@ -641,14 +652,7 @@ private fun AirBridgeHome(
                     if (!clipboardAutoSend) OutlinedButton(onClick = onManualClipboardSend, enabled = backgroundEnabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Send current clipboard") }
                 }
 
-            AirBridgeCard {
-                SectionHeading("Background discovery", if (backgroundEnabled) "ACTIVE" else "STOPPED")
-                Text("Keep the local Wi-Fi connection ready while AirBridge is in the background.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                if (status != "AirBridge is stopped" && !status.contains("File", true) && !status.contains("transfer", true)) StatusNote(status)
-                Button(onClick = if (backgroundEnabled) onStop else onStart, enabled = paired, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Text(if (backgroundEnabled) "Stop AirBridge" else "Start background discovery")
-                }
-            }
+
 
             }
             Text("Private by design · No cloud account or hosted server", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
@@ -705,7 +709,7 @@ private fun AirBridgeCard(content: @Composable ColumnScope.() -> Unit) {
         shape = RoundedCornerShape(22.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) { Column(Modifier.animateContentSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content) }
+    ) { Column(Modifier.animateContentSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content) }
 }
 
 @Composable
@@ -727,13 +731,13 @@ private fun SignalPill(title: String, value: String, accent: Color, modifier: Mo
 }
 
 @Composable
-private fun PreferenceRow(title: String, description: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun PreferenceRow(title: String, description: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit, enabled: Boolean = true) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
 }
 
