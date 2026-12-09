@@ -245,11 +245,20 @@ internal static class Program
         view.Cancel.Click+=(_,_)=>CancelCurrentTransfer();
         view.Sync.IsChecked=clipboardSync;
 
+        if (Microsoft.Win32.Registry.GetValue(settingsKey, "ReceiveFolder", null) is string savedFolder && Directory.Exists(savedFolder)) receiveFolder = savedFolder;
         view.Automatic.Click+=(_,_)=>autoReceive=view.Automatic.IsChecked==true;
         view.PathLabel.Text=receiveFolder;
         view.Change.Click+=(_,_)=>{
             using var picker=new FolderBrowserDialog { SelectedPath=receiveFolder };
-            if(picker.ShowDialog(window)==DialogResult.OK) view.PathLabel.Text=receiveFolder=picker.SelectedPath;
+            if (picker.ShowDialog(window) == DialogResult.OK)
+            {
+                view.PathLabel.Text = receiveFolder = picker.SelectedPath;
+                try { Microsoft.Win32.Registry.SetValue(settingsKey, "ReceiveFolder", receiveFolder); }
+                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+                {
+                    SetStatus("Receive folder could not be saved for the next launch.");
+                }
+            }
         };
         view.Folder.Click+=(_,_)=>{
             if(Directory.Exists(receiveFolder)) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(receiveFolder){UseShellExecute=true});

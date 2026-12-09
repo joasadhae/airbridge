@@ -523,12 +523,20 @@ private fun AirBridgeHome(
                             prefs.edit().putString("auto_folder",folder).apply()
                         }
                     }
-                    OutlinedButton(onClick={
-                        if(folder==null) picker.launch(null) else {
-                            folder=null
-                            prefs.edit().remove("auto_folder").apply()
-                        }
-                    }) { Text(if(folder==null) "Auto-save from Windows to a folder…" else "Turn off automatic saving") }
+                    if (folder != null) {
+                        val folderName = runCatching {
+                            android.provider.DocumentsContract.getTreeDocumentId(android.net.Uri.parse(folder))
+                                .substringAfterLast(':').substringAfterLast('/')
+                        }.getOrDefault("")
+                        Text(if (folderName.isBlank()) "Automatic saving is on" else "Automatic saving to $folderName")
+                    }
+                    OutlinedButton(onClick = { picker.launch(null) }) {
+                        Text(if (folder == null) "Choose auto-save folder" else "Change folder")
+                    }
+                    if (folder != null) TextButton(onClick = {
+                        folder = null
+                        prefs.edit().remove("auto_folder").apply()
+                    }) { Text("Turn off automatic saving") }
                 }
 
                 if (paired) AirBridgeCard {
