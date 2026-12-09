@@ -308,6 +308,7 @@ internal static class Program
                 if(System.Windows.SystemParameters.ClientAreaAnimation)
                     view.Bar.BeginAnimation(System.Windows.Controls.Primitives.RangeBase.ValueProperty,new System.Windows.Media.Animation.DoubleAnimation(from,meter,TimeSpan.FromMilliseconds(180)){FillBehavior=System.Windows.Media.Animation.FillBehavior.Stop});
             }
+            view.Clear.IsEnabled = recent.Count > 0;
             var rows=recent.DefaultIfEmpty(new Entry("No recent transfers")).ToArray();
             if(view.History.ItemsSource is not Entry[] old || !old.SequenceEqual(rows))view.History.ItemsSource=rows;
         }
@@ -316,7 +317,10 @@ internal static class Program
             string[] queued;
             lock (queueGate) queued = retryOffer is { } retry ? [retry.File, ..outgoingFiles] : outgoingFiles.ToArray();
             view.QueueCount.Text = queued.Length == 0 ? "No files waiting" : $"{queued.Length} waiting · " + string.Join(", ", queued.Take(3).Select(Path.GetFileName)) + (queued.Length > 3 ? " …" : "");
-            view.QueuePause.Content = queuePaused ? "Resume queue" : "Pause queue";
+            view.QueuePause.Content = queuePaused ? "\uE768" : "\uE769";
+            var queueAction = queuePaused ? "Resume queue" : "Pause queue";
+            view.QueuePause.ToolTip = queueAction;
+            System.Windows.Automation.AutomationProperties.SetName(view.QueuePause, queueAction);
             view.QueueClear.IsEnabled = queued.Length > 0;
         }
         view.QueuePause.Click += (_, _) =>
