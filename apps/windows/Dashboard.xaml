@@ -7,6 +7,34 @@
 <Setter Property="Foreground" Value="White"/><Setter Property="Background" Value="#243150"/><Setter Property="Padding" Value="16,11"/><Setter Property="Margin" Value="0,4,8,4"/><Setter Property="Cursor" Value="Hand"/>
 <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border x:Name="box" CornerRadius="10" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="box" Property="Opacity" Value=".82"/></Trigger><Trigger Property="IsPressed" Value="True"><Setter TargetName="box" Property="Opacity" Value=".58"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
 </Style>
+<Style x:Key="toggle" TargetType="CheckBox">
+    <Setter Property="Foreground" Value="#F3F6FF"/>
+    <Setter Property="Margin" Value="0,8"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Template">
+        <Setter.Value>
+            <ControlTemplate TargetType="CheckBox">
+                <DockPanel LastChildFill="True">
+                    <Border x:Name="track" DockPanel.Dock="Right" Width="42" Height="24" CornerRadius="12" Background="#39445A" Margin="12,0,0,0">
+                        <Ellipse x:Name="thumb" Width="18" Height="18" Fill="White" HorizontalAlignment="Left" Margin="3,0"/>
+                    </Border>
+                    <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                </DockPanel>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsChecked" Value="True">
+                        <Setter TargetName="track" Property="Background" Value="#3B82F6"/>
+                        <Setter TargetName="thumb" Property="HorizontalAlignment" Value="Right"/>
+                    </Trigger>
+                    <Trigger Property="IsKeyboardFocused" Value="True">
+                        <Setter TargetName="track" Property="BorderBrush" Value="#A8C7FF"/>
+                        <Setter TargetName="track" Property="BorderThickness" Value="2"/>
+                    </Trigger>
+                    <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".45"/></Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
+        </Setter.Value>
+    </Setter>
+</Style>
 <Style x:Key="iconButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
     <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
     <Setter Property="FontSize" Value="16"/>
@@ -133,10 +161,10 @@
         <TextBlock Style="{StaticResource heading}" Text="Clipboard sync"/>
         <TextBlock Foreground="#ACBAD4" Text="Share copied text with your paired phone over your local network."/>
         <Border Background="#171E31" CornerRadius="12" Padding="14" Margin="0,16,0,8">
-            <StackPanel><CheckBox x:Name="Sync" Content="Send copied text to Android" Margin="0,0,0,6"/>
+            <StackPanel><CheckBox Style="{StaticResource toggle}" x:Name="Sync" Content="Send copied text to Android" Margin="0,0,0,6"/>
                         <TextBlock Foreground="#ACBAD4" Text="Text is shared while the devices are connected."/>
             <Separator Background="#394764" Margin="0,14"/>
-            <CheckBox x:Name="ReceiveSync" Content="Receive copied text from Android" Margin="0,0,0,6"/>
+            <CheckBox Style="{StaticResource toggle}" x:Name="ReceiveSync" Content="Receive copied text from Android" Margin="0,0,0,6"/>
             <TextBlock Foreground="#ACBAD4" Text="Accept text shared from your paired phone."/>
             </StackPanel>
         </Border>
@@ -154,5 +182,5 @@
         <WrapPanel Margin="0,16,0,0"><Button x:Name="Qr" Content="Show QR code" Background="{StaticResource brand}"/><Button x:Name="ManualCode" Content="Use manual code"/><Button x:Name="Reset" Content="Reset pairing"/></WrapPanel>
     </StackPanel></Border>
 </StackPanel>
-<StackPanel Visibility="Collapsed"><Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}" Text="Receiving files"/><TextBlock x:Name="PathLabel" Margin="0,6"/><Button x:Name="Change" HorizontalAlignment="Left" Content="Choose folder"/><CheckBox x:Name="Automatic" Content="Automatically accept files from this phone for this session"/></StackPanel></Border><TextBlock Text="Closing this window keeps AirBridge running. Quit from the system tray." Foreground="#ACBAD4"/></StackPanel>
+<StackPanel Visibility="Collapsed"><Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}" Text="Receiving files"/><TextBlock x:Name="PathLabel" Margin="0,6"/><Button x:Name="Change" HorizontalAlignment="Left" Content="Choose folder"/><CheckBox Style="{StaticResource toggle}" x:Name="Automatic" Content="Automatically accept files from this phone for this session"/></StackPanel></Border><TextBlock Text="Closing this window keeps AirBridge running. Quit from the system tray." Foreground="#ACBAD4"/></StackPanel>
 </Grid></StackPanel></ScrollViewer></Grid></UserControl>
