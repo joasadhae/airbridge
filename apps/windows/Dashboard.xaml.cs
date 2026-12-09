@@ -20,7 +20,9 @@ public partial class Dashboard : W.Controls.UserControl
         Title.Text=new[]{"Overview","Transfers","Clipboard","Devices & pairing","Settings"}[index];
         for(int i=0;i<Pages.Children.Count;i++){
             Pages.Children[i].Visibility=i==index?W.Visibility.Visible:W.Visibility.Collapsed;
-            ((W.Controls.Button)Nav.Children[i]).Background=i==index?(M.Brush)Resources["brand"]:M.Brushes.Transparent;
+            var button = (W.Controls.Button)Nav.Children[i];
+            button.Background = i == index ? new M.SolidColorBrush(M.Color.FromRgb(21, 34, 60)) : M.Brushes.Transparent;
+            button.Foreground = i == index ? new M.SolidColorBrush(M.Color.FromRgb(96, 165, 250)) : new M.SolidColorBrush(M.Color.FromRgb(148, 163, 184));
         }
         Scroll.ScrollToTop();
         if(!W.SystemParameters.ClientAreaAnimation)return;

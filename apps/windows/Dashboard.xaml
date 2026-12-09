@@ -47,10 +47,10 @@
     <Setter Property="VerticalContentAlignment" Value="Center"/>
     <Style.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".4"/></Trigger></Style.Triggers>
 </Style>
-<Style x:Key="card" TargetType="Border"><Setter Property="Background" Value="#CE151C2E"/><Setter Property="BorderBrush" Value="#394764"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="18"/><Setter Property="Padding" Value="23"/><Setter Property="Margin" Value="0,0,0,16"/></Style>
+<Style x:Key="card" TargetType="Border"><Setter Property="Background" Value="#111625"/><Setter Property="BorderBrush" Value="#232D47"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="18"/><Setter Property="Padding" Value="23"/><Setter Property="Margin" Value="0,0,0,16"/></Style>
 <Style x:Key="heading" TargetType="TextBlock"><Setter Property="FontSize" Value="19"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,10"/></Style>
 </UserControl.Resources>
-<Grid><Grid.Background><RadialGradientBrush Center=".8,0" GradientOrigin=".8,0" RadiusX=".9" RadiusY=".85"><GradientStop Color="#19254C" Offset="0"/><GradientStop Color="#080B14" Offset="1"/></RadialGradientBrush></Grid.Background>
+<Grid Background="#07090F">
 <Grid.ColumnDefinitions><ColumnDefinition Width="218"/><ColumnDefinition/></Grid.ColumnDefinitions>
 <Border Background="#DD0E1423" BorderBrush="#25304A" BorderThickness="0,0,1,0" Padding="17,27,9,24"><DockPanel>
 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,0,0,36"><Border Background="{StaticResource brand}" CornerRadius="10" Padding="9"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE772;" FontSize="20"/></Border><TextBlock Text="AirBridge" Margin="10,0" FontWeight="SemiBold" FontSize="21"/></StackPanel>
@@ -129,7 +129,7 @@
                         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                                 <Grid Margin="0,0,12,0">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="48"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                            <Border Background="#252B55" CornerRadius="12" Width="40" Height="40" HorizontalAlignment="Left" VerticalAlignment="Top">
+                            <Border x:Name="fileIcon" Background="#252B55" CornerRadius="12" Width="40" Height="40" HorizontalAlignment="Left" VerticalAlignment="Top">
                                 <TextBlock Text="{Binding FileType}" FontFamily="Consolas" FontWeight="SemiBold" Foreground="#A4A6FF" FontSize="12" HorizontalAlignment="Center"/>
                             </Border>
                             <StackPanel Grid.Column="1" VerticalAlignment="Center">
@@ -150,7 +150,7 @@
                         <Setter TargetName="action" Property="ToolTip" Value="Send again"/>
                         <Setter TargetName="action" Property="AutomationProperties.Name" Value="Send again"/>
                     </DataTrigger>
-                    <DataTrigger Binding="{Binding Path=Path}" Value="{x:Null}"><Setter TargetName="actions" Property="Visibility" Value="Collapsed"/></DataTrigger>
+                    <DataTrigger Binding="{Binding Path=Path}" Value="{x:Null}"><Setter TargetName="actions" Property="Visibility" Value="Collapsed"/><Setter TargetName="fileIcon" Property="Visibility" Value="Collapsed"/></DataTrigger>
                 </DataTemplate.Triggers>
             </DataTemplate>
         </ItemsControl.ItemTemplate>
@@ -172,15 +172,32 @@
     </StackPanel></Border>
 </StackPanel>
 <StackPanel Visibility="Collapsed">
-    <Border Style="{StaticResource card}"><StackPanel>
-        <TextBlock Style="{StaticResource heading}" Text="Your Android device"/>
-        <TextBlock Foreground="#ACBAD4" Text="Manage the phone paired with this computer." Margin="0,0,0,16"/>
-        <Border Background="#171E31" CornerRadius="12" Padding="16">
-            <StackPanel><TextBlock x:Name="Code" FontFamily="Consolas" FontSize="24" Foreground="#99BCFF"/>
-            <TextBlock x:Name="Hint" Margin="0,10,0,0" Foreground="#ACBAD4"/></StackPanel>
-        </Border>
-        <WrapPanel Margin="0,16,0,0"><Button x:Name="Qr" Content="Show QR code" Background="{StaticResource brand}"/><Button x:Name="ManualCode" Content="Use manual code"/><Button x:Name="Reset" Content="Reset pairing"/></WrapPanel>
-    </StackPanel></Border>
+    <Border Style="{StaticResource card}">
+        <StackPanel>
+            <DockPanel>
+                <Border DockPanel.Dock="Right" Background="#142D38" CornerRadius="14" Padding="12,6" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Text, ElementName=Connection}" Foreground="#74E3CE"/>
+                </Border>
+                <StackPanel>
+                    <TextBlock Style="{StaticResource heading}" Text="Your Android device"/>
+                    <TextBlock Foreground="#ACBAD4" Text="Manage the phone paired with this computer."/>
+                </StackPanel>
+            </DockPanel>
+            <Border Background="#171E31" CornerRadius="12" Padding="16" Margin="0,16,0,0">
+                <StackPanel>
+                    <TextBlock Text="Pair via QR code or 8-digit code" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="Code" FontFamily="Consolas" FontSize="24" Foreground="#99BCFF" Margin="0,12,0,0"/>
+                    <TextBlock x:Name="Hint" Margin="0,8,0,0" Foreground="#ACBAD4"/>
+                    <WrapPanel Margin="0,12,0,0">
+                        <Button x:Name="Qr" Content="Show QR code" Background="{StaticResource brand}"/>
+                        <Button x:Name="ManualCode" Content="Use manual code"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+            <Button x:Name="Reset" Content="Reset pairing" HorizontalAlignment="Left" Margin="0,16,0,0"/>
+            <TextBlock Text="Both devices need to be on the same Wi-Fi network." Foreground="#ACBAD4" Margin="0,14,0,0"/>
+        </StackPanel>
+    </Border>
 </StackPanel>
 <StackPanel Visibility="Collapsed"><Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}" Text="Receiving files"/><TextBlock x:Name="PathLabel" Margin="0,6"/><Button x:Name="Change" HorizontalAlignment="Left" Content="Choose folder"/><CheckBox Style="{StaticResource toggle}" x:Name="Automatic" Content="Automatically accept files from this phone for this session"/></StackPanel></Border><TextBlock Text="Closing this window keeps AirBridge running. Quit from the system tray." Foreground="#ACBAD4"/></StackPanel>
 </Grid></StackPanel></ScrollViewer></Grid></UserControl>

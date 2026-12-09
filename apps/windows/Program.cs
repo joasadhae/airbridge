@@ -328,6 +328,7 @@ internal static class Program
             var enrollmentControls = pairingSecret.Length == 32 ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
             view.Qr.Visibility = enrollmentControls;
             view.ManualCode.Visibility = enrollmentControls;
+            view.Reset.Visibility = pairingSecret.Length == 32 ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
             view.PauseSend.Visibility = canPauseSend ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
             view.PauseSend.Content = sendPaused ? "Resume sending" : "Pause sending";
             view.Active.Visibility=transferActive?System.Windows.Visibility.Visible:System.Windows.Visibility.Collapsed;
