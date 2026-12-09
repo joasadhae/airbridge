@@ -20,7 +20,9 @@ import android.net.nsd.NsdServiceInfo
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.ParcelUuid
 import java.net.Socket
 import java.io.IOException
@@ -49,7 +51,8 @@ class AirBridgeService : Service() {
     private var nsd: NsdManager? = null
     private var advertiser: AdvertiseCallback? = null
     private var scanner: ScanCallback? = null
-    private var discovery: NsdManager.DiscoveryListener? = null
+    private val discoveryHandler = Handler(Looper.getMainLooper())
+    @Volatile private var discovery: NsdManager.DiscoveryListener? = null
     @Volatile private var activeSocket: Socket? = null
     @Volatile private var transferActive = false
     @Volatile private var cancellationRequested = false
@@ -102,24 +105,37 @@ class AirBridgeService : Service() {
         startDiscovery()
     }
 
+    private fun restartDiscovery(listener: NsdManager.DiscoveryListener) {
+        discoveryHandler.postDelayed({
+            if (stopping || discovery !== listener) return@postDelayed
+            discovery = null
+            stopDiscovery(listener)
+            connecting.set(false)
+            startDiscovery()
+        }, 3000)
+    }
+
     private fun startDiscovery() {
         val manager = nsd ?: return
-        discovery = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(serviceType: String) { updateNotification("Searching for Windows on Wi-Fi") }
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(serviceType: String) {
+                if (discovery === this) updateNotification("Searching for Windows on Wi-Fi")
+            }
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                if (discovery !== this) return
                 updateNotification("Wi-Fi discovery failed ($errorCode)")
-                stopDiscovery(this)
+                restartDiscovery(this)
             }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-                updateNotification("Could not stop Wi-Fi discovery ($errorCode)")
-                stopDiscovery(this)
+                if (discovery === this) updateNotification("Could not stop Wi-Fi discovery ($errorCode)")
             }
             override fun onDiscoveryStopped(serviceType: String) {}
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                 if (serviceInfo.serviceName.contains("Windows", ignoreCase = true)) updateNotification("Windows left Wi-Fi discovery range")
             }
             override fun onServiceFound(info: NsdServiceInfo) {
-                if (!info.serviceName.contains("Windows", ignoreCase = true)) return
+                if (stopping || discovery !== this || !info.serviceName.contains("Windows", ignoreCase = true)) return
+                val currentDiscovery = this
                 if (PairingStore.load(this@AirBridgeService) == null) {
                     updateNotification("Pair with Windows in AirBridge first")
                     return
@@ -128,13 +144,16 @@ class AirBridgeService : Service() {
                 updateNotification("Windows found; resolving connection")
                 manager.resolveService(info, object : NsdManager.ResolveListener {
                     override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                        if (discovery !== currentDiscovery) return
                         updateNotification("Windows found but resolve failed ($errorCode)")
-                        connecting.set(false)
+                        restartDiscovery(currentDiscovery)
                     }
                     override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                        if (stopping || discovery !== currentDiscovery) return
                         updateNotification("Connecting to Windows over Wi-Fi")
                         executor.execute {
-                            while (!Thread.currentThread().isInterrupted) {
+                            while (!stopping && !Thread.currentThread().isInterrupted) {
+                                var tcpConnected = false
                                 try {
                                     val storedSecret = PairingStore.load(this@AirBridgeService)
                                         ?: throw IOException("Pair with Windows first")
@@ -143,6 +162,7 @@ class AirBridgeService : Service() {
                                     Socket().use { socket ->
                                         activeSocket = socket
                                         socket.connect(java.net.InetSocketAddress(serviceInfo.host, serviceInfo.port), 5000)
+                                        tcpConnected = true
                                         socket.soTimeout = 10_000
                                         val writer = socket.getOutputStream().buffered(256 * 1024).bufferedWriter()
                                         val reader = FrameReader(socket.getInputStream().reader(Charsets.UTF_8))
@@ -325,6 +345,10 @@ class AirBridgeService : Service() {
                                         android.util.Log.w("AirBridge", "Windows connection lost; retrying", error)
                                         updateNotification(if (error.message == "Pairing code rejected") "Pairing rejected. Generate a fresh QR code or manual code on Windows." else "Retry: ${error.message ?: error.javaClass.simpleName}".take(80))
                                     }
+                                    if (!tcpConnected && error is IOException) {
+                                        restartDiscovery(currentDiscovery)
+                                        break
+                                    }
                                     try { Thread.sleep(3000) } catch (_: InterruptedException) {
                                         Thread.currentThread().interrupt()
                                         break
@@ -336,7 +360,8 @@ class AirBridgeService : Service() {
                 })
             }
         }
-        manager.discoverServices("_airbridge._tcp.", NsdManager.PROTOCOL_DNS_SD, discovery)
+        discovery = listener
+        manager.discoverServices("_airbridge._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
     }
 
     private fun hmac(key: ByteArray, input: ByteArray): ByteArray = Mac.getInstance("HmacSHA256").run {
@@ -810,7 +835,9 @@ class AirBridgeService : Service() {
             advertiser?.let { adapter?.bluetoothLeAdvertiser?.stopAdvertising(it) }
             scanner?.let { adapter?.bluetoothLeScanner?.stopScan(it) }
         }
+        discoveryHandler.removeCallbacksAndMessages(null)
         discovery?.let { stopDiscovery(it) }
+        discovery = null
         executor.shutdownNow()
         super.onDestroy()
     }
