@@ -506,7 +506,7 @@ private fun AirBridgeHome(
                     SectionHeading("Local file transfer", "SHA-256 VERIFIED")
                     AuroraButton(onClick = onSendFile, enabled = backgroundEnabled,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Send a file to Windows") }
-                    TransferMeter.live.value?.let { (fraction, label) ->
+                    if (transferFilter != "History") TransferMeter.live.value?.let { (fraction, label) ->
                         val smooth = androidx.compose.animation.core.animateFloatAsState(fraction, androidx.compose.animation.core.tween(210), label="Transfer progress")
                         Text(label)
                         androidx.compose.material3.LinearProgressIndicator(progress = { smooth.value }, modifier = Modifier.fillMaxWidth())
@@ -554,22 +554,34 @@ private fun AirBridgeHome(
                             label.contains("failed", true) || label.contains("declined", true)
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (transferError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceVariant
+                            shape = RoundedCornerShape(16.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, if (transferError) MaterialTheme.colorScheme.error.copy(alpha = .5f) else MaterialTheme.colorScheme.outline),
+                            color = MaterialTheme.colorScheme.surface
                         ) {
-                            Text(label, modifier = Modifier.padding(12.dp),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (transferError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if(row!=null){
-                            val uri=android.net.Uri.parse(row.optString("uri"))
-                            if(row.optBoolean("outgoing")) TextButton(onClick={onRetry(uri)}) { Text("Send again") }
-                            else TextButton(onClick={
-                                runCatching {
-                                    val open=Intent(Intent.ACTION_VIEW).setDataAndType(uri,ctx.contentResolver.getType(uri) ?: "*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    ctx.startActivity(Intent.createChooser(open,"Open with"))
-                                }.onFailure { android.widget.Toast.makeText(ctx,"File unavailable or access expired",android.widget.Toast.LENGTH_LONG).show() }
-                            }) { Text("Open file") }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                            ) {
+                                Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface)
+                                if (row != null && row.optString("uri").isNotBlank()) {
+                                    val uri = android.net.Uri.parse(row.optString("uri"))
+                                    if (row.optBoolean("outgoing")) {
+                                        TextButton(onClick = { onRetry(uri) }) { Text(if (transferError) "Retry" else "Send again") }
+                                    } else {
+                                        TextButton(onClick = {
+                                            runCatching {
+                                                val open = Intent(Intent.ACTION_VIEW)
+                                                    .setDataAndType(uri, ctx.contentResolver.getType(uri) ?: "*/*")
+                                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                ctx.startActivity(Intent.createChooser(open, "Open with"))
+                                            }.onFailure {
+                                                android.widget.Toast.makeText(ctx, "File unavailable or access expired", android.widget.Toast.LENGTH_LONG).show()
+                                            }
+                                        }) { Text("Open") }
+                                    }
+                                }
+                            }
                         }
                     }
                     if(TransferMeter.recent.value.isNotEmpty()) TextButton(onClick={
