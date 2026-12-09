@@ -521,7 +521,18 @@ private fun AirBridgeHome(
                     if(TransferMeter.recent.value.isEmpty()) Text("No recent transfers")
                     TransferMeter.recent.value.forEach { raw ->
                         val row=remember(raw){runCatching { org.json.JSONObject(raw) }.getOrNull()}
-                        Text(row?.optString("label") ?: raw,style=MaterialTheme.typography.bodySmall)
+                        val label = row?.optString("label") ?: raw
+                        val transferError = label.contains("interrupted", true) ||
+                            label.contains("failed", true) || label.contains("declined", true)
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (transferError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(label, modifier = Modifier.padding(12.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (transferError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         if(row!=null){
                             val uri=android.net.Uri.parse(row.optString("uri"))
                             if(row.optBoolean("outgoing")) TextButton(onClick={onRetry(uri)}) { Text("Send again") }
