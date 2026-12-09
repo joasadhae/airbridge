@@ -378,9 +378,14 @@ internal static class Program
             view.History.Visibility = view.HistoryHeading.Visibility;
             var buttons = new[] { view.FilterAll, view.FilterActive, view.FilterHistory };
             for (var index = 0; index < buttons.Length; index++)
+            {
                 buttons[index].Background = index == selected
                     ? (System.Windows.Media.Brush)view.Resources["brand"]
-                    : new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(36, 49, 80));
+                    : (System.Windows.Media.Brush)view.Resources["ThemeButton"];
+                buttons[index].Foreground = index == selected
+                    ? System.Windows.Media.Brushes.White
+                    : (System.Windows.Media.Brush)view.Resources["ThemeText"];
+            }
         }
         view.FilterAll.Click += (_, _) => ShowTransferFilter(0);
         view.FilterActive.Click += (_, _) => ShowTransferFilter(1);

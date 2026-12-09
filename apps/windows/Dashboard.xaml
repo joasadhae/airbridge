@@ -1,14 +1,25 @@
-<UserControl x:Class="AirBridge.Windows.Dashboard" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Foreground="#F3F6FF" FontFamily="Segoe UI" FontSize="14" AllowDrop="True">
+<UserControl x:Class="AirBridge.Windows.Dashboard" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Foreground="{DynamicResource ThemeText}" FontFamily="Segoe UI" FontSize="14" AllowDrop="True">
 <UserControl.Resources>
+<SolidColorBrush x:Key="ThemeBackground" Color="#07090F"/>
+<SolidColorBrush x:Key="ThemeSidebar" Color="#0E1423"/>
+<SolidColorBrush x:Key="ThemeCard" Color="#111625"/>
+<SolidColorBrush x:Key="ThemeElevated" Color="#171E31"/>
+<SolidColorBrush x:Key="ThemeBorder" Color="#232D47"/>
+<SolidColorBrush x:Key="ThemeText" Color="#F3F6FF"/>
+<SolidColorBrush x:Key="ThemeMuted" Color="#ACBAD4"/>
+<SolidColorBrush x:Key="ThemeButton" Color="#243150"/>
+<SolidColorBrush x:Key="ThemeNavSelected" Color="#15223C"/>
+<SolidColorBrush x:Key="ThemeNavSelectedText" Color="#60A5FA"/>
+<SolidColorBrush x:Key="ThemeNavText" Color="#94A3B8"/>
 <LinearGradientBrush x:Key="brand" StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#2563EB" Offset="0"/><GradientStop Color="#6366F1" Offset="1"/></LinearGradientBrush>
 <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="VerticalAlignment" Value="Center"/></Style>
-<Style TargetType="CheckBox"><Setter Property="Foreground" Value="#F3F6FF"/><Setter Property="Margin" Value="0,12"/></Style>
+<Style TargetType="CheckBox"><Setter Property="Foreground" Value="{DynamicResource ThemeText}"/><Setter Property="Margin" Value="0,12"/></Style>
 <Style TargetType="Button">
-<Setter Property="Foreground" Value="White"/><Setter Property="Background" Value="#243150"/><Setter Property="Padding" Value="16,11"/><Setter Property="Margin" Value="0,4,8,4"/><Setter Property="Cursor" Value="Hand"/>
-<Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border x:Name="box" CornerRadius="10" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="box" Property="Opacity" Value=".82"/></Trigger><Trigger Property="IsPressed" Value="True"><Setter TargetName="box" Property="Opacity" Value=".58"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+<Setter Property="Foreground" Value="{DynamicResource ThemeText}"/><Setter Property="Background" Value="{DynamicResource ThemeButton}"/><Setter Property="Padding" Value="16,11"/><Setter Property="Margin" Value="0,4,8,4"/><Setter Property="Cursor" Value="Hand"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+<Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border x:Name="box" CornerRadius="10" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="box" Property="Opacity" Value=".82"/></Trigger><Trigger Property="IsPressed" Value="True"><Setter TargetName="box" Property="Opacity" Value=".58"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
 </Style>
 <Style x:Key="toggle" TargetType="CheckBox">
-    <Setter Property="Foreground" Value="#F3F6FF"/>
+    <Setter Property="Foreground" Value="{DynamicResource ThemeText}"/>
     <Setter Property="Margin" Value="0,8"/>
     <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="Template">
@@ -42,17 +53,17 @@
     <Setter Property="Height" Value="40"/>
     <Setter Property="Padding" Value="0"/>
     <Setter Property="Margin" Value="4,0,0,0"/>
-    <Setter Property="Background" Value="#243150"/>
+    <Setter Property="Background" Value="{DynamicResource ThemeButton}"/>
     <Setter Property="HorizontalContentAlignment" Value="Center"/>
     <Setter Property="VerticalContentAlignment" Value="Center"/>
     <Style.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".4"/></Trigger></Style.Triggers>
 </Style>
-<Style x:Key="card" TargetType="Border"><Setter Property="Background" Value="#111625"/><Setter Property="BorderBrush" Value="#232D47"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="18"/><Setter Property="Padding" Value="23"/><Setter Property="Margin" Value="0,0,0,16"/></Style>
+<Style x:Key="card" TargetType="Border"><Setter Property="Background" Value="{DynamicResource ThemeCard}"/><Setter Property="BorderBrush" Value="{DynamicResource ThemeBorder}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="18"/><Setter Property="Padding" Value="23"/><Setter Property="Margin" Value="0,0,0,16"/></Style>
 <Style x:Key="heading" TargetType="TextBlock"><Setter Property="FontSize" Value="19"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,0,0,10"/></Style>
 </UserControl.Resources>
-<Grid Background="#07090F">
+<Grid Background="{DynamicResource ThemeBackground}">
 <Grid.ColumnDefinitions><ColumnDefinition Width="218"/><ColumnDefinition/></Grid.ColumnDefinitions>
-<Border Background="#DD0E1423" BorderBrush="#25304A" BorderThickness="0,0,1,0" Padding="17,27,9,24"><DockPanel>
+<Border Background="{DynamicResource ThemeSidebar}" BorderBrush="{DynamicResource ThemeBorder}" BorderThickness="0,0,1,0" Padding="17,27,9,24"><DockPanel>
 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,0,0,36"><Border Background="{StaticResource brand}" CornerRadius="10" Padding="9"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE772;" FontSize="20"/></Border><TextBlock Text="AirBridge" Margin="10,0" FontWeight="SemiBold" FontSize="21"/></StackPanel>
 <TextBlock DockPanel.Dock="Bottom" Foreground="#65DFCA" Margin="10" Text="●   Local network only"/>
 <StackPanel x:Name="Nav"><Button HorizontalContentAlignment="Left"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE80F;" Margin="0,0,12,0"/><TextBlock Text="Overview"/></StackPanel></Button><Button HorizontalContentAlignment="Left"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8AB;" Margin="0,0,12,0"/><TextBlock Text="Transfers"/></StackPanel></Button><Button HorizontalContentAlignment="Left"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE77F;" Margin="0,0,12,0"/><TextBlock Text="Clipboard"/></StackPanel></Button><Button HorizontalContentAlignment="Left"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE71B;" Margin="0,0,12,0"/><TextBlock Text="Devices &amp; pairing"/></StackPanel></Button><Button HorizontalContentAlignment="Left"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" Margin="0,0,12,0"/><TextBlock Text="Settings"/></StackPanel></Button></StackPanel></DockPanel></Border>
@@ -75,41 +86,41 @@
             </Border>
             <StackPanel VerticalAlignment="Center">
                 <TextBlock Text="Android phone" FontSize="20" FontWeight="SemiBold"/>
-                <TextBlock x:Name="Status" Foreground="#BCC9E3" Margin="0,5,10,0"/>
+                <TextBlock x:Name="Status" Foreground="{DynamicResource ThemeMuted}" Margin="0,5,10,0"/>
             </StackPanel>
         </DockPanel>
-        <WrapPanel Margin="0,14,0,0"><Button x:Name="Send" Background="{StaticResource brand}" Content="Send files"/><Button x:Name="Folder" Content="Open receive folder"/></WrapPanel>
+        <WrapPanel Margin="0,14,0,0"><Button x:Name="Send" Background="{StaticResource brand}" Foreground="White" Content="Send files"/><Button x:Name="Folder" Content="Open receive folder"/></WrapPanel>
     </StackPanel>
 </Border>
 
 <Grid Margin="0,0,0,16">
     <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
-    <Border BorderBrush="#506489" BorderThickness="1" CornerRadius="18" Padding="20" Margin="0,0,8,0" Background="#99111625">
+    <Border BorderBrush="#506489" BorderThickness="1" CornerRadius="18" Padding="20" Margin="0,0,8,0" Background="{DynamicResource ThemeCard}">
         <StackPanel HorizontalAlignment="Center">
             <TextBlock Text="&#xE898;" FontFamily="Segoe MDL2 Assets" FontSize="24" Foreground="#83A8FF" HorizontalAlignment="Center"/>
             <TextBlock Text="Drop files here to send" FontWeight="SemiBold" Margin="0,10,0,4" HorizontalAlignment="Center"/>
-            <TextBlock Text="Or choose files from your computer" Foreground="#ACBAD4" HorizontalAlignment="Center"/>
-            <Button x:Name="DropChoose" Content="Choose files" Background="{StaticResource brand}" HorizontalAlignment="Center" Margin="0,12,0,0"/>
+            <TextBlock Text="Or choose files from your computer" Foreground="{DynamicResource ThemeMuted}" HorizontalAlignment="Center"/>
+            <Button x:Name="DropChoose" Content="Choose files" Background="{StaticResource brand}" Foreground="White" HorizontalAlignment="Center" Margin="0,12,0,0"/>
         </StackPanel>
     </Border>
     <Border Grid.Column="1" Style="{StaticResource card}" Margin="8,0,0,0" Padding="20">
         <StackPanel>
             <TextBlock Text="Clipboard sync" Style="{StaticResource heading}"/>
-            <TextBlock Text="Share copied text with your paired phone on the local network." Foreground="#ACBAD4"/>
+            <TextBlock Text="Share copied text with your paired phone on the local network." Foreground="{DynamicResource ThemeMuted}"/>
             <Button x:Name="OpenClipboard" Content="Clipboard settings" HorizontalAlignment="Left" Margin="0,12,0,0"/>
         </StackPanel>
     </Border>
 </Grid>
-<TextBlock x:Name="Nearby" Foreground="#ACBAD4"/></StackPanel>
+<TextBlock x:Name="Nearby" Foreground="{DynamicResource ThemeMuted}"/></StackPanel>
 <StackPanel Visibility="Collapsed">
     <WrapPanel Margin="0,0,0,14"><Button x:Name="FilterAll" Content="All transfers"/><Button x:Name="FilterActive" Content="Active &amp; queued"/><Button x:Name="FilterHistory" Content="Completed &amp; failed"/></WrapPanel>
-    <Button x:Name="Choose" Content="Choose files" HorizontalAlignment="Left" Background="{StaticResource brand}" Margin="0,0,0,16"/>
+    <Button x:Name="Choose" Content="Choose files" HorizontalAlignment="Left" Background="{StaticResource brand}" Foreground="White" Margin="0,0,0,16"/>
     <Border x:Name="QueueCard" Style="{StaticResource card}">
         <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <StackPanel>
                 <TextBlock Text="Send queue" Style="{StaticResource heading}"/>
-                <TextBlock x:Name="QueueCount" Foreground="#BCC9E3"/>
+                <TextBlock x:Name="QueueCount" Foreground="{DynamicResource ThemeMuted}"/>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button x:Name="QueuePause" Style="{StaticResource iconButton}" ToolTip="Pause queue" AutomationProperties.Name="Pause queue"/>
@@ -130,11 +141,11 @@
                                                 <Grid Margin="0,0,12,0">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="48"/><ColumnDefinition/></Grid.ColumnDefinitions>
                             <Border x:Name="fileIcon" Background="#252B55" CornerRadius="12" Width="40" Height="40" HorizontalAlignment="Left" VerticalAlignment="Top">
-                                <TextBlock Text="{Binding FileType}" FontFamily="Consolas" FontWeight="SemiBold" Foreground="#A4A6FF" FontSize="12" HorizontalAlignment="Center"/>
+                                <Grid><TextBlock Text="{Binding FileType}" FontFamily="Consolas" FontWeight="SemiBold" Foreground="#A4A6FF" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"/></Grid>
                             </Border>
                             <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" Foreground="#F3F6FF" TextTrimming="CharacterEllipsis" ToolTip="{Binding FileName}"/>
-                                <TextBlock Text="{Binding Details}" Foreground="#9EACC6" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap" ToolTip="{Binding Details}"/>
+                                <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" Foreground="{DynamicResource ThemeText}" TextTrimming="CharacterEllipsis" ToolTip="{Binding FileName}"/>
+                                <TextBlock Text="{Binding Details}" Foreground="{DynamicResource ThemeMuted}" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap" ToolTip="{Binding Details}"/>
                             </StackPanel>
                         </Grid>
                         <StackPanel x:Name="actions" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -159,16 +170,16 @@
 <StackPanel Visibility="Collapsed">
     <Border Style="{StaticResource card}"><StackPanel>
         <TextBlock Style="{StaticResource heading}" Text="Clipboard sync"/>
-        <TextBlock Foreground="#ACBAD4" Text="Share copied text with your paired phone over your local network."/>
-        <Border Background="#171E31" CornerRadius="12" Padding="14" Margin="0,16,0,8">
+        <TextBlock Foreground="{DynamicResource ThemeMuted}" Text="Share copied text with your paired phone over your local network."/>
+        <Border Background="{DynamicResource ThemeElevated}" CornerRadius="12" Padding="14" Margin="0,16,0,8">
             <StackPanel><CheckBox Style="{StaticResource toggle}" x:Name="Sync" Content="Send copied text to Android" Margin="0,0,0,6"/>
-                        <TextBlock Foreground="#ACBAD4" Text="Text is shared while the devices are connected."/>
+                        <TextBlock Foreground="{DynamicResource ThemeMuted}" Text="Text is shared while the devices are connected."/>
             <Separator Background="#394764" Margin="0,14"/>
             <CheckBox Style="{StaticResource toggle}" x:Name="ReceiveSync" Content="Receive copied text from Android" Margin="0,0,0,6"/>
-            <TextBlock Foreground="#ACBAD4" Text="Accept text shared from your paired phone."/>
+            <TextBlock Foreground="{DynamicResource ThemeMuted}" Text="Accept text shared from your paired phone."/>
             </StackPanel>
         </Border>
-        <TextBlock Foreground="#ACBAD4" Text="Pause sharing before copying sensitive text."/>
+        <TextBlock Foreground="{DynamicResource ThemeMuted}" Text="Pause sharing before copying sensitive text."/>
     </StackPanel></Border>
 </StackPanel>
 <StackPanel Visibility="Collapsed">
@@ -180,24 +191,24 @@
                 </Border>
                 <StackPanel>
                     <TextBlock Style="{StaticResource heading}" Text="Your Android device"/>
-                    <TextBlock Foreground="#ACBAD4" Text="Manage the phone paired with this computer."/>
+                    <TextBlock Foreground="{DynamicResource ThemeMuted}" Text="Manage the phone paired with this computer."/>
                 </StackPanel>
             </DockPanel>
-            <Border Background="#171E31" CornerRadius="12" Padding="16" Margin="0,16,0,0">
+            <Border Background="{DynamicResource ThemeElevated}" CornerRadius="12" Padding="16" Margin="0,16,0,0">
                 <StackPanel>
                     <TextBlock Text="Pair via QR code or 8-digit code" FontWeight="SemiBold"/>
-                    <TextBlock x:Name="Code" FontFamily="Consolas" FontSize="24" Foreground="#99BCFF" Margin="0,12,0,0"/>
-                    <TextBlock x:Name="Hint" Margin="0,8,0,0" Foreground="#ACBAD4"/>
+                    <TextBlock x:Name="Code" FontFamily="Consolas" FontSize="24" Foreground="{DynamicResource ThemeNavSelectedText}" Margin="0,12,0,0"/>
+                    <TextBlock x:Name="Hint" Margin="0,8,0,0" Foreground="{DynamicResource ThemeMuted}"/>
                     <WrapPanel Margin="0,12,0,0">
-                        <Button x:Name="Qr" Content="Show QR code" Background="{StaticResource brand}"/>
+                        <Button x:Name="Qr" Content="Show QR code" Background="{StaticResource brand}" Foreground="White"/>
                         <Button x:Name="ManualCode" Content="Use manual code"/>
                     </WrapPanel>
                 </StackPanel>
             </Border>
             <Button x:Name="Reset" Content="Reset pairing" HorizontalAlignment="Left" Margin="0,16,0,0"/>
-            <TextBlock Text="Both devices need to be on the same Wi-Fi network." Foreground="#ACBAD4" Margin="0,14,0,0"/>
+            <TextBlock Text="Both devices need to be on the same Wi-Fi network." Foreground="{DynamicResource ThemeMuted}" Margin="0,14,0,0"/>
         </StackPanel>
     </Border>
 </StackPanel>
-<StackPanel Visibility="Collapsed"><Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}" Text="Receiving files"/><TextBlock x:Name="PathLabel" Margin="0,6"/><Button x:Name="Change" HorizontalAlignment="Left" Content="Choose folder"/><CheckBox Style="{StaticResource toggle}" x:Name="Automatic" Content="Automatically accept files from this phone for this session"/></StackPanel></Border><TextBlock Text="Closing this window keeps AirBridge running. Quit from the system tray." Foreground="#ACBAD4"/></StackPanel>
+<StackPanel Visibility="Collapsed"><Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}" Text="Receiving files"/><TextBlock x:Name="PathLabel" Margin="0,6"/><Button x:Name="Change" HorizontalAlignment="Left" Content="Choose folder"/><CheckBox Style="{StaticResource toggle}" x:Name="Automatic" Content="Automatically accept files from this phone for this session"/></StackPanel></Border><TextBlock Text="Closing this window keeps AirBridge running. Quit from the system tray." Foreground="{DynamicResource ThemeMuted}"/></StackPanel>
 </Grid></StackPanel></ScrollViewer></Grid></UserControl>
