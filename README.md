@@ -2,14 +2,14 @@
 
 Send files and clipboard text between a Windows PC and an Android phone over your local Wi-Fi. AirBridge requires no account or hosted server.
 
-## Download AirBridge 0.2.1
+## Download AirBridge 0.2.2
 
-AirBridge 0.2.1 is a prerelease. Download both apps from the same [GitHub release](https://github.com/joasadhae/airbridge/releases/tag/v0.2.1).
+AirBridge 0.2.2 is a prerelease. Download both apps from the same [GitHub release](https://github.com/joasadhae/airbridge/releases/tag/v0.2.2).
 
 | Device | Download | Requirements |
 | --- | --- | --- |
-| Windows | [Windows x64 installer](https://github.com/joasadhae/airbridge/releases/download/v0.2.1/AirBridge-Setup-0.2.1-x64.exe) | 64-bit Windows 10 or 11 |
-| Android | [Signed Android APK](https://github.com/joasadhae/airbridge/releases/download/v0.2.1/AirBridge-0.2.1-android.apk) | Android 8.0 or later |
+| Windows | [Windows x64 installer](https://github.com/joasadhae/airbridge/releases/download/v0.2.2/AirBridge-Setup-0.2.2-x64.exe) | 64-bit Windows 10 or 11 |
+| Android | [Signed Android APK](https://github.com/joasadhae/airbridge/releases/download/v0.2.2/AirBridge-0.2.2-android.apk) | Android 8.0 or later |
 
 Connect both devices to the same trusted Wi-Fi network. No USB cable, Android Studio, or developer tools are needed.
 
@@ -21,12 +21,12 @@ Connect both devices to the same trusted Wi-Fi network. No USB cable, Android St
 2. Run the downloaded installer and follow its prompts. The installer includes the .NET desktop runtime and installs for your Windows account.
 3. Open **AirBridge** from the Start menu. After setup, Windows starts it in the background when you sign in. Click the tray icon to open the window. Closing the window keeps AirBridge running, and **Quit AirBridge** stops it.
 
-The Windows installer is unsigned, so Windows may show an unknown-publisher warning. Download it from the release above and compare the SHA-256 hash with [SHA256SUMS.txt](https://github.com/joasadhae/airbridge/releases/download/v0.2.1/SHA256SUMS.txt) before running it if you want to verify the download.
+The Windows installer is unsigned, so Windows may show an unknown-publisher warning. Download it from the release above and compare the SHA-256 hash with [SHA256SUMS.txt](https://github.com/joasadhae/airbridge/releases/download/v0.2.2/SHA256SUMS.txt) before running it if you want to verify the download.
 
 To check the installer, open PowerShell in your download folder and run:
 
 ```powershell
-Get-FileHash .\AirBridge-Setup-0.2.1-x64.exe -Algorithm SHA256
+Get-FileHash .\AirBridge-Setup-0.2.2-x64.exe -Algorithm SHA256
 ```
 
 Compare the **Hash** value with the line for that filename in `SHA256SUMS.txt`.
