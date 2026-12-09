@@ -352,6 +352,21 @@ internal static class Program
             if (ExpireEnrollment()) UpdatePairingStatus();
         };
         UpdateQueue();
+        void ShowTransferFilter(int selected)
+        {
+            view.QueueCard.Visibility = selected == 2 ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
+            view.HistoryHeading.Visibility = selected == 1 ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
+            view.History.Visibility = view.HistoryHeading.Visibility;
+            var buttons = new[] { view.FilterAll, view.FilterActive, view.FilterHistory };
+            for (var index = 0; index < buttons.Length; index++)
+                buttons[index].Background = index == selected
+                    ? (System.Windows.Media.Brush)view.Resources["brand"]
+                    : new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(36, 49, 80));
+        }
+        view.FilterAll.Click += (_, _) => ShowTransferFilter(0);
+        view.FilterActive.Click += (_, _) => ShowTransferFilter(1);
+        view.FilterHistory.Click += (_, _) => ShowTransferFilter(2);
+        ShowTransferFilter(0);
         view.Clear.Click+=(_,_)=>{recent.Clear();SaveHistory();};
         view.History.AddHandler(System.Windows.Controls.Button.ClickEvent,new System.Windows.RoutedEventHandler((_,e)=>{
             if(e.OriginalSource is not System.Windows.Controls.Button button || button.DataContext is not Entry row || row.Path is not string path)return;

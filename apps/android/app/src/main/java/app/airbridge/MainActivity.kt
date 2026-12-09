@@ -358,6 +358,7 @@ private fun AirBridgeHome(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var pairingMode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("QR") }
+    var transferFilter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("All") }
     val connected = TransferMeter.connected.value
     var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Home") }
     val headerMotion = TopAppBarDefaults.enterAlwaysScrollBehavior()
@@ -368,7 +369,7 @@ private fun AirBridgeHome(
             NavigationBar {
                 listOf("Home", "Transfers", "Pairing", "Settings").forEach { tab ->
                     NavigationBarItem(selected = page == tab, onClick = { page = tab },
-                        icon = { Text(when (tab) { "Home" -> "⌂"; "Transfers" -> "⇄"; "Pairing" -> "⌁"; else -> "⚙" }) },
+                        icon = { NavigationSymbol(tab) },
                         label = { Text(tab) })
                 }
             }
@@ -487,6 +488,7 @@ private fun AirBridgeHome(
                             else "Check that both devices are on the same Wi-Fi network. AirBridge will keep trying.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer)
+                        if (pairingError && paired) TextButton(onClick = { onForget(); page = "Pairing" }) { Text("Forget and pair again") }
                     }
                 }
             }
@@ -521,6 +523,12 @@ private fun AirBridgeHome(
                     }
                     val ctx = androidx.compose.ui.platform.LocalContext.current
                     val prefs = remember { ctx.getSharedPreferences("airbridge",0) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf("All", "Active", "History").forEach { filter ->
+                            FilterChip(selected = transferFilter == filter, onClick = { transferFilter = filter }, label = { Text(filter) })
+                        }
+                    }
+                    if (transferFilter != "History") {
                     Text("Send queue", style = MaterialTheme.typography.titleMedium)
                     val waiting = TransferMeter.queueNames.value
                     Text(if (waiting.isEmpty()) "No files waiting" else
@@ -536,7 +544,9 @@ private fun AirBridgeHome(
                                 .setAction(AirBridgeService.ACTION_CLEAR_QUEUE))
                         }) { Text("Clear waiting files") }
                     }
-                    Text("Recent transfers")
+                    }
+                    if (transferFilter != "Active") {
+                    Text("Recent transfers", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     if(TransferMeter.recent.value.isEmpty()) Text("No recent transfers")
                     TransferMeter.recent.value.forEach { raw ->
                         val row=remember(raw){runCatching { org.json.JSONObject(raw) }.getOrNull()}
@@ -567,6 +577,7 @@ private fun AirBridgeHome(
                         prefs.edit().remove("history").apply()
                         TransferMeter.recent.value=emptyList()
                     }) { Text("Clear history") }
+                    }
                     Text("Send files to your paired Windows PC. The receiver approves each transfer.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                     if (status.contains("File", ignoreCase = true) || status.contains("transfer", ignoreCase = true)) StatusNote(status)
 
@@ -585,7 +596,7 @@ private fun AirBridgeHome(
                             ctx.contentResolver.takePersistableUriPermission(uri,3)
                             folder=uri.toString()
                             prefs.edit().putString("auto_folder",folder).apply()
-                        }
+                        }.onFailure { android.widget.Toast.makeText(ctx, "Could not use this folder. Choose another folder.", android.widget.Toast.LENGTH_LONG).show() }
                     }
                     if (folder != null) {
                         val folderName = runCatching {
@@ -635,6 +646,40 @@ private fun AirBridgeHome(
     )
 }
 
+@Composable
+private fun NavigationSymbol(tab: String) {
+    val color = androidx.compose.material3.LocalContentColor.current
+    Canvas(Modifier.size(22.dp)) {
+        val width = size.width
+        val height = size.height
+        val stroke = 1.8.dp.toPx()
+        fun point(x: Float, y: Float) = androidx.compose.ui.geometry.Offset(x * width, y * height)
+        fun line(x1: Float, y1: Float, x2: Float, y2: Float) =
+            drawLine(color, point(x1, y1), point(x2, y2), strokeWidth = stroke, cap = StrokeCap.Round)
+        when (tab) {
+            "Home" -> {
+                line(.15f, .47f, .5f, .16f); line(.5f, .16f, .85f, .47f)
+                line(.25f, .4f, .25f, .84f); line(.75f, .4f, .75f, .84f)
+                line(.25f, .84f, .75f, .84f); line(.45f, .84f, .45f, .62f)
+                line(.45f, .62f, .57f, .62f); line(.57f, .62f, .57f, .84f)
+            }
+            "Transfers" -> {
+                line(.18f, .34f, .78f, .34f); line(.63f, .2f, .78f, .34f); line(.63f, .48f, .78f, .34f)
+                line(.82f, .67f, .22f, .67f); line(.37f, .53f, .22f, .67f); line(.37f, .81f, .22f, .67f)
+            }
+            "Pairing" -> {
+                drawRoundRect(color, topLeft = point(.25f, .1f), size = androidx.compose.ui.geometry.Size(width * .5f, height * .8f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(width * .08f), style = Stroke(stroke))
+                line(.42f, .2f, .58f, .2f); drawCircle(color, radius = stroke * .65f, center = point(.5f, .8f))
+            }
+            else -> {
+                drawCircle(color, radius = width * .27f, center = point(.5f, .5f), style = Stroke(stroke))
+                drawCircle(color, radius = width * .08f, center = point(.5f, .5f), style = Stroke(stroke))
+                line(.5f, .1f, .5f, .22f); line(.5f, .78f, .5f, .9f)
+                line(.1f, .5f, .22f, .5f); line(.78f, .5f, .9f, .5f)
+            }
+        }
+    }
+}
 @Composable
 private fun AirBridgeCard(content: @Composable ColumnScope.() -> Unit) {
     Card(
