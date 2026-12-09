@@ -27,13 +27,17 @@
 <Border Background="#DD0E1423" BorderBrush="#25304A" BorderThickness="0,0,1,0" Padding="17,27,9,24"><DockPanel>
 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,0,0,36"><Border Background="{StaticResource brand}" CornerRadius="10" Padding="9"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE772;" FontSize="20"/></Border><TextBlock Text="AirBridge" Margin="10,0" FontWeight="SemiBold" FontSize="21"/></StackPanel>
 <TextBlock DockPanel.Dock="Bottom" Foreground="#65DFCA" Margin="10" Text="●   Local network only"/>
-<StackPanel x:Name="Nav"><Button HorizontalContentAlignment="Left"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE80F;" Margin="0,0,12,0"/><TextBlock Text="Overview"/></StackPanel></Button><Button HorizontalContentAlignment="Left"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8AB;" Margin="0,0,12,0"/><TextBlock Text="Transfers"/></StackPanel></Button><Button HorizontalContentAlignment="Left"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE71B;" Margin="0,0,12,0"/><TextBlock Text="Pairing"/></StackPanel></Button><Button HorizontalContentAlignment="Left"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" Margin="0,0,12,0"/><TextBlock Text="Settings"/></StackPanel></Button></StackPanel></DockPanel></Border>
+<StackPanel x:Name="Nav"><Button HorizontalContentAlignment="Left"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE80F;" Margin="0,0,12,0"/><TextBlock Text="Overview"/></StackPanel></Button><Button HorizontalContentAlignment="Left"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8AB;" Margin="0,0,12,0"/><TextBlock Text="Transfers"/></StackPanel></Button><Button HorizontalContentAlignment="Left"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE77F;" Margin="0,0,12,0"/><TextBlock Text="Clipboard"/></StackPanel></Button><Button HorizontalContentAlignment="Left"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE71B;" Margin="0,0,12,0"/><TextBlock Text="Devices &amp; pairing"/></StackPanel></Button><Button HorizontalContentAlignment="Left"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" Margin="0,0,12,0"/><TextBlock Text="Settings"/></StackPanel></Button></StackPanel></DockPanel></Border>
 <ScrollViewer x:Name="Scroll" Grid.Column="1" VerticalScrollBarVisibility="Auto"><StackPanel Margin="30,26" MaxWidth="940">
 <TextBlock x:Name="Title" FontSize="29" FontWeight="SemiBold" Margin="0,0,0,20"/>
 <Border x:Name="Active" Style="{StaticResource card}" Visibility="Collapsed"><StackPanel><TextBlock x:Name="Speed"/><ProgressBar x:Name="Bar" Height="6" Margin="0,14" Foreground="#7597FF" Background="#283552"/><WrapPanel><Button x:Name="PauseSend" Content="Pause sending" Visibility="Collapsed"/><Button x:Name="Cancel" Content="Cancel transfer and clear queue"/></WrapPanel></StackPanel></Border>
 <Grid x:Name="Pages">
-<StackPanel><Border Style="{StaticResource card}"><StackPanel><DockPanel><Border DockPanel.Dock="Right" Background="#142D38" CornerRadius="14" Padding="12,6"><TextBlock x:Name="Connection" Foreground="#74E3CE"/></Border><TextBlock Text="Android phone" FontSize="22" FontWeight="SemiBold"/></DockPanel><TextBlock x:Name="Status" Foreground="#BCC9E3" Margin="0,12,0,21"/><WrapPanel><Button x:Name="Send" Background="{StaticResource brand}" Content="Send files"/><Button x:Name="Folder" Content="Open receive folder"/></WrapPanel><TextBlock Foreground="#9FADCA" Margin="0,12,0,0" Text="Or drop files anywhere in this window."/></StackPanel></Border>
-<Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}" Text="Clipboard"/><CheckBox x:Name="Sync" Content="Send copied text to Android"/><TextBlock Foreground="#ACBAD4" Text="Pause sharing before copying sensitive text."/></StackPanel></Border>
+<StackPanel>
+<Border x:Name="ConnectionAlert" Visibility="Collapsed" Background="#302819" BorderBrush="#9A6A21" BorderThickness="1" CornerRadius="14" Padding="16" Margin="0,0,0,16">
+    <StackPanel><TextBlock Text="Connection needs attention" FontWeight="SemiBold" Foreground="#FCD98A"/><TextBlock Text="Check that both devices are on the same Wi-Fi network. AirBridge will keep trying." Foreground="#E4D4B4" Margin="0,6,0,0"/></StackPanel>
+</Border>
+<Border Style="{StaticResource card}"><StackPanel><DockPanel><Border DockPanel.Dock="Right" Background="#142D38" CornerRadius="14" Padding="12,6"><TextBlock x:Name="Connection" Foreground="#74E3CE"/></Border><TextBlock Text="Android phone" FontSize="22" FontWeight="SemiBold"/></DockPanel><TextBlock x:Name="Status" Foreground="#BCC9E3" Margin="0,12,0,21"/><WrapPanel><Button x:Name="Send" Background="{StaticResource brand}" Content="Send files"/><Button x:Name="Folder" Content="Open receive folder"/></WrapPanel><TextBlock Foreground="#9FADCA" Margin="0,12,0,0" Text="Or drop files anywhere in this window."/></StackPanel></Border>
+
 <TextBlock x:Name="Nearby" Foreground="#ACBAD4"/></StackPanel>
 <StackPanel Visibility="Collapsed">
     <Button x:Name="Choose" Content="Choose files" HorizontalAlignment="Left" Background="{StaticResource brand}" Margin="0,0,0,16"/>
@@ -57,7 +61,7 @@
     <ItemsControl x:Name="History">
         <ItemsControl.ItemTemplate>
             <DataTemplate>
-                <Border Style="{StaticResource card}" Padding="18" Margin="0,0,0,10">
+                <Border x:Name="historyCard" Style="{StaticResource card}" Padding="18" Margin="0,0,0,10">
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <TextBlock Text="{Binding Label}" Foreground="#E4EAF8" Margin="0,0,12,0"/>
@@ -68,6 +72,7 @@
                     </Grid>
                 </Border>
                 <DataTemplate.Triggers>
+                    <DataTrigger Binding="{Binding HasError}" Value="True"><Setter TargetName="historyCard" Property="BorderBrush" Value="#B75561"/></DataTrigger>
                     <DataTrigger Binding="{Binding Path=Outgoing}" Value="True">
                         <Setter TargetName="action" Property="Content" Value="&#xE72C;"/>
                         <Setter TargetName="action" Property="ToolTip" Value="Send again"/>
@@ -79,6 +84,7 @@
         </ItemsControl.ItemTemplate>
     </ItemsControl>
 </StackPanel>
+<StackPanel Visibility="Collapsed"><Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}" Text="Clipboard sync"/><TextBlock Foreground="#ACBAD4" Text="Share copied text with your paired phone over your local network."/><CheckBox x:Name="Sync" Content="Send copied text to Android"/><TextBlock Foreground="#ACBAD4" Text="Pause sharing before copying sensitive text."/></StackPanel></Border></StackPanel>
 <StackPanel Visibility="Collapsed"><Border Style="{StaticResource card}"><StackPanel><TextBlock x:Name="Code" FontFamily="Consolas" FontSize="30" Foreground="#99BCFF"/><TextBlock x:Name="Hint" Margin="0,16"/><WrapPanel><Button x:Name="Qr" Content="Show QR code" Background="{StaticResource brand}"/><Button x:Name="ManualCode" Content="Use manual code"/><Button x:Name="Reset" Content="Reset pairing"/></WrapPanel></StackPanel></Border></StackPanel>
 <StackPanel Visibility="Collapsed"><Border Style="{StaticResource card}"><StackPanel><TextBlock Style="{StaticResource heading}" Text="Receiving files"/><TextBlock x:Name="PathLabel" Margin="0,6"/><Button x:Name="Change" HorizontalAlignment="Left" Content="Choose folder"/><CheckBox x:Name="Automatic" Content="Automatically accept files from this phone for this session"/></StackPanel></Border><TextBlock Text="Closing this window keeps AirBridge running. Quit from the system tray." Foreground="#ACBAD4"/></StackPanel>
 </Grid></StackPanel></ScrollViewer></Grid></UserControl>

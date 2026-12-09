@@ -365,9 +365,9 @@ private fun AirBridgeHome(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             NavigationBar {
-                listOf("Home", "Transfers", "Settings").forEach { tab ->
+                listOf("Home", "Transfers", "Pairing", "Settings").forEach { tab ->
                     NavigationBarItem(selected = page == tab, onClick = { page = tab },
-                        icon = { Text(when (tab) { "Home" -> "⌂"; "Transfers" -> "⇄"; else -> "⚙" }) },
+                        icon = { Text(when (tab) { "Home" -> "⌂"; "Transfers" -> "⇄"; "Pairing" -> "⌁"; else -> "⚙" }) },
                         label = { Text(tab) })
                 }
             }
@@ -403,8 +403,14 @@ private fun AirBridgeHome(
             Modifier.fillMaxSize().background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.surfaceVariant,base,base))).padding(insets).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (page == "Home") {
-            if (!paired) {
+            if (page == "Pairing" || page == "Home") {
+            if (!paired && page == "Home") {
+                AirBridgeCard {
+                    Text("Connect to your Windows PC", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Pair your devices to share files and clipboard text.")
+                    AuroraButton(onClick = { page = "Pairing" }, enabled = true, modifier = Modifier.fillMaxWidth()) { Text("Set up pairing") }
+                }
+            } else if (!paired) {
                 AirBridgeCard {
                     Text("Connect to your Windows PC", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text("Keep both devices on the same Wi-Fi. Scan the one-time QR code or use a temporary manual code from Windows.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
@@ -419,7 +425,7 @@ private fun AirBridgeHome(
                     OutlinedButton(onClick=scan) { Text("Scan Windows QR code") }
                     AuroraButton(onClick = onPair, enabled = pairingCode.length == 8, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Pair devices") }
                 }
-            } else {
+            } else if (page == "Home") {
                 AirBridgeCard {
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.size(42.dp)) {
@@ -444,8 +450,36 @@ private fun AirBridgeHome(
                 }
             }
             }
+            if ((page == "Home" || page == "Pairing") &&
+                (connectionStatus.contains("rejected", true) ||
+                    connectionStatus.startsWith("Retry:", true) ||
+                    connectionStatus.contains("discovery failed", true))) {
+                val pairingError = connectionStatus.contains("rejected", true)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.errorContainer
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(if (pairingError) "Pairing needs attention" else "Connection needs attention",
+                            style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onErrorContainer)
+                        Text(if (pairingError) "Generate a fresh pairing code or QR code on Windows."
+                            else "Check that both devices are on the same Wi-Fi network. AirBridge will keep trying.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer)
+                    }
+                }
+            }
+            if (page == "Pairing" && paired) {
+                AirBridgeCard {
+                    Text("Windows PC", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(if (connected) "Paired · Connected" else "Paired · Waiting for connection")
+                    Text("Use the menu to forget Windows and pair another computer.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             if (page == "Transfers" && !paired) {
-                Text("Pair with Windows on Home to send files.")
+                Text("Pair with Windows on the Pairing page to send files.")
             }
             if (page == "Transfers" && paired) {
                 AirBridgeCard {

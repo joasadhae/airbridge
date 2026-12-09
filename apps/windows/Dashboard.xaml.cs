@@ -16,7 +16,7 @@ public partial class Dashboard : W.Controls.UserControl
     }
     void Navigate(int index)
     {
-        Title.Text=new[]{"Overview","Transfers","Pairing","Settings"}[index];
+        Title.Text=new[]{"Overview","Transfers","Clipboard","Devices & pairing","Settings"}[index];
         for(int i=0;i<Pages.Children.Count;i++){
             Pages.Children[i].Visibility=i==index?W.Visibility.Visible:W.Visibility.Collapsed;
             ((W.Controls.Button)Nav.Children[i]).Background=i==index?(M.Brush)Resources["brand"]:M.Brushes.Transparent;

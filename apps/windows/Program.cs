@@ -47,7 +47,13 @@ internal static class Program
 
     private static int meter;
     private static string speed="", historyFile="";
-    private sealed record Entry(string Label, string? Path=null, bool Outgoing=false);
+    private sealed record Entry(string Label, string? Path=null, bool Outgoing=false)
+    {
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool HasError => Label.Contains("interrupted", StringComparison.OrdinalIgnoreCase)
+            || Label.Contains("failed", StringComparison.OrdinalIgnoreCase)
+            || Label.Contains("declined", StringComparison.OrdinalIgnoreCase);
+    }
     private static readonly List<Entry> recent=new();
     private static void SaveHistory(){
         try { File.WriteAllText(historyFile,JsonSerializer.Serialize(recent)); }
@@ -291,6 +297,10 @@ internal static class Program
         view.Reset.Click+=(_,_)=>Reset();
         void RefreshDashboard(){
             view.Status.Text=status;
+            var connectionProblem = status.Contains("connection failed", StringComparison.OrdinalIgnoreCase)
+                || status.Contains("disconnected", StringComparison.OrdinalIgnoreCase)
+                || status.Contains("discovery failed", StringComparison.OrdinalIgnoreCase);
+            view.ConnectionAlert.Visibility = connectionProblem ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
             lock (peerGate) view.Connection.Text = authenticatedPeer ? "CONNECTED" : wifiStatus == "UNAVAILABLE" ? "UNAVAILABLE" : "WAITING";
             view.Nearby.Text="Bluetooth presence   ·   "+bleStatus;
             view.Code.Text=pairingStatus;
