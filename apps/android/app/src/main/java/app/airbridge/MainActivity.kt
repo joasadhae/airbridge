@@ -366,11 +366,18 @@ private fun AirBridgeHome(
         modifier = Modifier.nestedScroll(headerMotion.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 listOf("Home", "Transfers", "Pairing", "Settings").forEach { tab ->
                     NavigationBarItem(selected = page == tab, onClick = { page = tab },
                         icon = { NavigationSymbol(tab) },
-                        label = { Text(tab) })
+                        label = { Text(tab) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = .16f),
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ))
                 }
             }
         },
@@ -417,8 +424,8 @@ private fun AirBridgeHome(
                     Text("Connect to your Windows PC", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text("Keep both devices on the same Wi-Fi. Scan the one-time QR code or use a temporary manual code from Windows.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(onClick = { pairingMode = "QR" }, modifier = Modifier.weight(1f), enabled = pairingMode != "QR") { Text("Scan QR") }
-                        OutlinedButton(onClick = { pairingMode = "Code" }, modifier = Modifier.weight(1f), enabled = pairingMode != "Code") { Text("8-digit code") }
+                        FilterChip(selected = pairingMode == "QR", onClick = { pairingMode = "QR" }, label = { Text("Scan QR") }, modifier = Modifier.weight(1f), colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = .18f), selectedLabelColor = MaterialTheme.colorScheme.primary))
+                        FilterChip(selected = pairingMode == "Code", onClick = { pairingMode = "Code" }, label = { Text("8-digit code") }, modifier = Modifier.weight(1f), colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = .18f), selectedLabelColor = MaterialTheme.colorScheme.primary))
                     }
                     if (pairingMode == "QR") {
                         Text("Open Pairing on Windows and show the QR code.", color = MaterialTheme.colorScheme.onSurfaceVariant)
