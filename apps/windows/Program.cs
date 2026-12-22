@@ -28,6 +28,44 @@ internal static class Program
         message.TryGetProperty("maxChunkBytes", out var limit) && limit.TryGetInt32(out var size)
             ? Math.Clamp(size, LegacyChunkSize, TransferChunkSize)
             : LegacyChunkSize;
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
+
+    private static bool FindHeaderButton(System.Windows.DependencyObject source)
+    {
+        while (source is not null)
+        {
+            if (source is System.Windows.Controls.Primitives.ButtonBase) return true;
+            source = System.Windows.Media.VisualTreeHelper.GetParent(source);
+        }
+        return false;
+    }
+
+    private sealed class AirBridgeWindow : Form
+    {
+        public void SetMaximizedWorkArea() => MaximizedBounds = Screen.FromHandle(Handle).WorkingArea with { Location = Point.Empty };
+        protected override void WndProc(ref Message message)
+        {
+            const int wmNcHitTest = 0x84;
+            if (message.Msg == wmNcHitTest && WindowState == FormWindowState.Normal)
+            {
+                var packed = message.LParam.ToInt64();
+                var point = PointToClient(new Point(unchecked((short)(packed & 0xffff)), unchecked((short)((packed >> 16) & 0xffff))));
+                var edge = Math.Max(6, DeviceDpi * 8 / 96);
+                bool left = point.X < edge, right = point.X >= ClientSize.Width - edge;
+                bool top = point.Y < edge, bottom = point.Y >= ClientSize.Height - edge;
+                int hit = top ? (left ? 13 : right ? 14 : 12) : bottom ? (left ? 16 : right ? 17 : 15) : left ? 10 : right ? 11 : 0;
+                if (hit != 0) { message.Result = (IntPtr)hit; return; }
+            }
+            base.WndProc(ref message);
+        }
+    }
+
     private static Form? window;
     private static string status="Starting local discovery…", pairingStatus="", pairingInstructions="", wifiStatus="Waiting", bleStatus="Searching";
     private static BluetoothLEAdvertisementWatcher? watcher;
@@ -52,13 +90,19 @@ internal static class Program
         [System.Text.Json.Serialization.JsonIgnore]
         public string FileName => Path is null ? Label : System.IO.Path.GetFileName(Path);
         [System.Text.Json.Serialization.JsonIgnore]
-        public string Details => Path is null ? "" : Label;
+        public string Details => Path is null ? "" : Label.Replace($" · {FileName} · ", " · ", StringComparison.Ordinal);
         [System.Text.Json.Serialization.JsonIgnore]
         public string FileType => Path is null ? "" : (System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant() is { Length: > 0 } extension ? extension[..Math.Min(extension.Length, 3)] : "FILE");
         [System.Text.Json.Serialization.JsonIgnore]
+        public string StateLabel => HasError ? "Failed" : Label.Contains("canceled", StringComparison.OrdinalIgnoreCase) ? "Canceled" : "Completed";
         public bool HasError => Label.Contains("interrupted", StringComparison.OrdinalIgnoreCase)
             || Label.Contains("failed", StringComparison.OrdinalIgnoreCase)
             || Label.Contains("declined", StringComparison.OrdinalIgnoreCase);
+    }
+    private sealed record QueueEntry(string FullPath, string State)
+    {
+        public string FileName => Path.GetFileName(FullPath);
+        public string FileType => Path.GetExtension(FileName).TrimStart('.').ToUpperInvariant() is { Length: > 0 } extension ? extension[..Math.Min(extension.Length, 3)] : "FILE";
     }
     private static readonly List<Entry> recent=new();
     private static void SaveHistory(){
@@ -139,6 +183,27 @@ internal static class Program
         }
     }
 
+    private static bool RemoveQueuedFile(string path)
+    {
+        lock (queueGate)
+        {
+            if (retryOffer is { } retry && string.Equals(retry.File, path, StringComparison.OrdinalIgnoreCase))
+            {
+                retryOffer = null;
+                return true;
+            }
+            var removed = false;
+            var remaining = new List<string>();
+            while (outgoingFiles.TryDequeue(out var queued))
+            {
+                if (!removed && string.Equals(queued, path, StringComparison.OrdinalIgnoreCase)) removed = true;
+                else remaining.Add(queued);
+            }
+            foreach (var queued in remaining) outgoingFiles.Enqueue(queued);
+            return removed;
+        }
+    }
+
     private static bool TryTakeFile(out string filePath, out bool isRetry, out string? resumeId, out int attempts)
     {
         lock (queueGate)
@@ -182,15 +247,27 @@ internal static class Program
             foreach(var path in args.Skip(1).Where(File.Exists))
                 File.WriteAllText(Path.Combine(inbox,Guid.NewGuid()+".offer"),Path.GetFullPath(path));
         if (!first) return;
-        EnableStartup();
+        const string settingsKey = @"HKEY_CURRENT_USER\Software\AirBridge";
+        var launchOnStartup = Microsoft.Win32.Registry.GetValue(settingsKey, "LaunchOnStartup", 1) is not 0;
+        var startMinimized = Microsoft.Win32.Registry.GetValue(settingsKey, "StartMinimized", 1) is not 0;
+        var minimizeOnClose = Microsoft.Win32.Registry.GetValue(settingsKey, "MinimizeOnClose", 1) is not 0;
+        ConfigureStartup(launchOnStartup, startMinimized);
         Directory.CreateDirectory(receiveFolder);
         pairingSecret = PairingStore.LoadPairedKey() ?? [];
         ApplicationConfiguration.Initialize();
 
         UpdatePairingStatus();
-        window = new Form { Text = "AirBridge", Width = 900, Height = 680, MinimumSize = new Size(780, 600), StartPosition = FormStartPosition.CenterScreen, BackColor = Color.FromArgb(7,9,15), Font = new Font("Segoe UI", 9f) };
+        window = new AirBridgeWindow { FormBorderStyle = FormBorderStyle.None, Text = "AirBridge", Width = 900, Height = 680, MinimumSize = new Size(780, 600), StartPosition = FormStartPosition.CenterScreen, BackColor = Color.FromArgb(7,9,15), Font = new Font("Segoe UI", 9f) };
+        window.HandleCreated += (_, _) =>
+        {
+            var light = Microsoft.Win32.Registry.GetValue(
+                @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "AppsUseLightTheme", 0) is int value && value != 0;
+            var dark = light ? 0 : 1;
+            _ = DwmSetWindowAttribute(window.Handle, 20, ref dark, sizeof(int));
+        };
         void QueuePaths(string[] paths) {
-            foreach(var path in paths.Where(File.Exists)) outgoingFiles.Enqueue(path);
+            lock (queueGate) foreach(var path in paths.Where(File.Exists)) outgoingFiles.Enqueue(path);
             SetStatus("Files queued for Android");
         }
         window.AllowDrop=true;
@@ -215,15 +292,71 @@ internal static class Program
         {
             using var dialog = new System.Windows.Forms.OpenFileDialog { Title = "Choose files to send", CheckFileExists = true, Multiselect = true };
             if (dialog.ShowDialog(window) != DialogResult.OK) return;
-            foreach (var file in dialog.FileNames) outgoingFiles.Enqueue(file);
+            lock (queueGate) foreach (var file in dialog.FileNames) outgoingFiles.Enqueue(file);
             SetStatus($"Queued {dialog.FileNames.Length} file(s) for Android.");
         }
-        const string settingsKey = @"HKEY_CURRENT_USER\Software\AirBridge";
         var view = new Dashboard();
+        view.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (window!.WindowState != FormWindowState.Normal) return;
+            var point = e.GetPosition(view);
+            const double edge = 5;
+            bool left = point.X < edge, right = point.X >= view.ActualWidth - edge;
+            bool top = point.Y < edge, bottom = point.Y >= view.ActualHeight - edge;
+            int hit = top ? (left ? 13 : right ? 14 : 12) : bottom ? (left ? 16 : right ? 17 : 15) : left ? 10 : right ? 11 : 0;
+            if (hit == 0) return;
+            e.Handled = true;
+            ReleaseCapture();
+            SendMessage(window.Handle, 0x00A1, (IntPtr)hit, IntPtr.Zero);
+        };
+        view.MinimizeWindow.Click += (_, _) => window.WindowState = FormWindowState.Minimized;
+        void ToggleMaximize()
+        {
+            if (window!.WindowState == FormWindowState.Maximized) window.WindowState = FormWindowState.Normal;
+            else { ((AirBridgeWindow)window).SetMaximizedWorkArea(); window.WindowState = FormWindowState.Maximized; }
+        }
+        view.MaximizeWindow.Click += (_, _) => ToggleMaximize();
+        view.CloseWindow.Click += (_, _) => window.Close();
+        window.Resize += (_, _) =>
+        {
+            var maximized = window.WindowState == FormWindowState.Maximized;
+            view.MaximizeWindow.Content = maximized ? "\uE923" : "\uE922";
+            view.MaximizeWindow.ToolTip = maximized ? "Restore" : "Maximize";
+            System.Windows.Automation.AutomationProperties.SetName(view.MaximizeWindow, maximized ? "Restore window" : "Maximize window");
+        };
+        view.WindowHeader.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.OriginalSource is System.Windows.DependencyObject source && FindHeaderButton(source)) return;
+            if (e.ClickCount == 2) ToggleMaximize();
+            else if (window.WindowState == FormWindowState.Normal) { ReleaseCapture(); SendMessage(window.Handle, 0x00A1, (IntPtr)2, IntPtr.Zero); }
+        };
+        view.Startup.IsChecked = launchOnStartup;
+        view.StartMinimized.IsChecked = startMinimized;
+        view.MinimizeOnClose.IsChecked = minimizeOnClose;
+        void SaveWindowPreference(string name, bool enabled)
+        {
+            try { Microsoft.Win32.Registry.SetValue(settingsKey, name, enabled ? 1 : 0); }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+            { SetStatus("Windows preference could not be saved for the next launch."); }
+        }
+        view.Startup.Click += (_, _) => {
+            launchOnStartup = view.Startup.IsChecked == true;
+            SaveWindowPreference("LaunchOnStartup", launchOnStartup);
+            ConfigureStartup(launchOnStartup, startMinimized);
+        };
+        view.StartMinimized.Click += (_, _) => {
+            startMinimized = view.StartMinimized.IsChecked == true;
+            SaveWindowPreference("StartMinimized", startMinimized);
+            ConfigureStartup(launchOnStartup, startMinimized);
+        };
+        view.MinimizeOnClose.Click += (_, _) => {
+            minimizeOnClose = view.MinimizeOnClose.IsChecked == true;
+            SaveWindowPreference("MinimizeOnClose", minimizeOnClose);
+        };
         clipboardSync=Microsoft.Win32.Registry.GetValue(settingsKey,"ClipboardSync",1) is not 0;
         clipboardReceive = Microsoft.Win32.Registry.GetValue(settingsKey, "ClipboardReceive", clipboardSync ? 1 : 0) is not 0;
         var clipboardTimer = new System.Windows.Forms.Timer { Interval = 700 };
-        view.Sync.Click += (_, _) =>
+        void SaveClipboardPreference()
         {
             clipboardSync=view.Sync.IsChecked==true;
             lastClipboardText = null;
@@ -233,7 +366,9 @@ internal static class Program
             {
                 SetStatus("Clipboard preference could not be saved for the next launch.");
             }
-        };
+        }
+        view.Sync.Click += (_, _) => { view.OverviewSync.IsChecked = view.Sync.IsChecked; SaveClipboardPreference(); };
+        view.OverviewSync.Click += (_, _) => { view.Sync.IsChecked = view.OverviewSync.IsChecked; SaveClipboardPreference(); };
         clipboardTimer.Tick += (_, _) =>
         {
             try
@@ -253,6 +388,8 @@ internal static class Program
         view.Choose.Click+=(_,_)=>ChooseFile();
         view.DropChoose.Click+=(_,_)=>ChooseFile();
         view.OpenClipboard.Click+=(_,_)=>view.OpenClipboardPage();
+        view.OpenTransfers.Click+=(_,_)=>view.OpenTransfersPage();
+        view.OpenPairing.Click+=(_,_)=>view.OpenPairingPage();
         view.PauseSend.Click += (_, _) =>
         {
             if (canPauseSend) sendPaused = !sendPaused;
@@ -260,6 +397,7 @@ internal static class Program
         };
         view.Cancel.Click+=(_,_)=>CancelCurrentTransfer();
         view.Sync.IsChecked=clipboardSync;
+        view.OverviewSync.IsChecked=clipboardSync;
         view.ReceiveSync.IsChecked = clipboardReceive;
         view.ReceiveSync.Click += (_, _) =>
         {
@@ -290,15 +428,21 @@ internal static class Program
             if(Directory.Exists(receiveFolder)) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(receiveFolder){UseShellExecute=true});
         };
         view.DragOver+=(_,e)=>{
-            e.Effects=e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop)?System.Windows.DragDropEffects.Copy:System.Windows.DragDropEffects.None;
+            var files = e.Data.GetDataPresent(System.Windows.DataFormats.FileDrop);
+            var point = e.GetPosition(view.DropZone);
+            view.SetDropHover(files && view.CurrentPage == 0 && point.X >= 0 && point.Y >= 0 &&
+                point.X < view.DropZone.ActualWidth && point.Y < view.DropZone.ActualHeight);
+            e.Effects=files?System.Windows.DragDropEffects.Copy:System.Windows.DragDropEffects.None;
             e.Handled=true;
         };
+        view.DragLeave+=(_,_)=>view.SetDropHover(false);
         view.Drop+=(_,e)=>{
+            view.SetDropHover(false);
             if(e.Data.GetData(System.Windows.DataFormats.FileDrop) is string[] paths) QueuePaths(paths);
             e.Handled=true;
         };
         void Reset(){
-            if(MessageBox.Show(window,"Disconnect this phone and reset pairing?","Reset pairing",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
+            view.CloseResetPrompt();
             autoReceive=false;
             view.Automatic.IsChecked=false;
             lock (pairingGate)
@@ -314,24 +458,67 @@ internal static class Program
             UpdatePairingStatus();
             SetStatus("Pairing reset. Open Pairing to connect your phone.");
         }
-        view.Reset.Click+=(_,_)=>Reset();
+        view.Reset.Click+=(_,_)=>view.ShowResetPrompt();
+        view.ConfirmReset.Click+=(_,_)=>Reset();
+        var transferFilter = 0;
+        void UpdateTransferVisibility()
+        {
+            bool hasQueued;
+            lock (queueGate) hasQueued = retryOffer is not null || !outgoingFiles.IsEmpty;
+            var hasActive = transferActive || hasQueued;
+            var hasHistory = recent.Count > 0;
+            var empty = transferFilter switch { 1 => !hasActive, 2 => !hasHistory, _ => !hasActive && !hasHistory };
+            view.EmptyHistory.Visibility = empty ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+            view.Choose.Visibility = empty ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
+            view.QueueCard.Visibility = !empty && transferFilter != 2 && hasQueued ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+            view.QueuedFiles.Visibility = !empty && transferFilter != 2 && hasQueued ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+            view.HistoryHeading.Visibility = !empty && transferFilter != 1 && hasHistory ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+            view.History.Visibility = view.HistoryHeading.Visibility;
+        }
         void RefreshDashboard(){
             view.Status.Text=status;
             var connectionProblem = status.Contains("connection failed", StringComparison.OrdinalIgnoreCase)
                 || status.Contains("disconnected", StringComparison.OrdinalIgnoreCase)
                 || status.Contains("discovery failed", StringComparison.OrdinalIgnoreCase);
             view.ConnectionAlert.Visibility = connectionProblem ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
-            lock (peerGate) view.Connection.Text = authenticatedPeer ? "CONNECTED" : wifiStatus == "UNAVAILABLE" ? "UNAVAILABLE" : "WAITING";
+            bool connected;
+            lock (peerGate) connected = authenticatedPeer;
+            var paired = pairingSecret.Length == 32;
+            var state = connected ? "CONNECTED" : !paired ? "PAIRING REQUIRED" :
+                wifiStatus == "UNAVAILABLE" ? "UNAVAILABLE" :
+                wifiStatus == "DISCONNECTED" ? "DISCONNECTED" :
+                wifiStatus == "RECONNECTING" ? "RECONNECTING" : "WAITING";
+            view.Connection.Text = state;
+            view.DeviceTitle.Text = paired ? "Android phone" : "Pair an Android phone";
+            view.OpenPairing.Visibility = paired ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
+            var palette = state switch {
+                "CONNECTED" => ("#142D38", "#74E3CE"),
+                "PAIRING REQUIRED" => ("#252B55", "#A4A6FF"),
+                "UNAVAILABLE" => ("#3D2029", "#FFB4AB"),
+                "DISCONNECTED" => ("#252E3D", "#A9B8CD"),
+                _ => ("#302819", "#FCD98A")
+            };
+            var converter = new System.Windows.Media.BrushConverter();
+            view.ConnectionBadge.Background = (System.Windows.Media.Brush)converter.ConvertFromString(palette.Item1)!;
+            view.Connection.Foreground = (System.Windows.Media.Brush)converter.ConvertFromString(palette.Item2)!;
+            view.SidebarDevice.Text = paired ? "Android phone" : "No paired phone";
+            view.SidebarConnection.Text = state switch { "CONNECTED" => "Wi-Fi · Connected", "PAIRING REQUIRED" => "Pairing required", "RECONNECTING" => "Reconnecting…", "DISCONNECTED" => "Disconnected", "UNAVAILABLE" => "Unavailable", _ => "Waiting for phone" };
+            view.SidebarConnection.Foreground = view.Connection.Foreground;
             view.Nearby.Text="Bluetooth presence   ·   "+bleStatus;
             view.Code.Text=pairingStatus;
             view.Hint.Text=pairingInstructions;
+            view.PairingSubtitle.Text = pairingSecret.Length == 32 ? "This computer is paired with an Android device." : "Scan a temporary QR code or enter an 8-digit code on Android.";
+            bool showingQr;
+            lock (pairingGate) showingQr = qrSecret is not null && Environment.TickCount64 < enrollmentDeadline && pairingSecret.Length != 32;
+            view.QrPreview.Visibility = showingQr ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+            if (!showingQr) view.PairingQrImage.Source = null;
             var enrollmentControls = pairingSecret.Length == 32 ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
             view.Qr.Visibility = enrollmentControls;
             view.ManualCode.Visibility = enrollmentControls;
             view.Reset.Visibility = pairingSecret.Length == 32 ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
             view.PauseSend.Visibility = canPauseSend ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
             view.PauseSend.Content = sendPaused ? "Resume sending" : "Pause sending";
-            view.Active.Visibility=transferActive?System.Windows.Visibility.Visible:System.Windows.Visibility.Collapsed;
+            view.Active.Visibility = transferActive && !(view.CurrentPage == 1 && transferFilter == 2) ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
             view.Speed.Text=string.IsNullOrEmpty(speed)||meter==0?status:speed;
             if(view.Bar.Value!=meter){
                 var from=view.Bar.Value;
@@ -340,19 +527,31 @@ internal static class Program
                     view.Bar.BeginAnimation(System.Windows.Controls.Primitives.RangeBase.ValueProperty,new System.Windows.Media.Animation.DoubleAnimation(from,meter,TimeSpan.FromMilliseconds(180)){FillBehavior=System.Windows.Media.Animation.FillBehavior.Stop});
             }
             view.Clear.IsEnabled = recent.Count > 0;
+            UpdateTransferVisibility();
+
             var rows=recent.DefaultIfEmpty(new Entry("No recent transfers")).ToArray();
             if(view.History.ItemsSource is not Entry[] old || !old.SequenceEqual(rows))view.History.ItemsSource=rows;
+            var overviewRows=rows.Take(3).ToArray();
+            if(view.OverviewHistory.ItemsSource is not Entry[] previous || !previous.SequenceEqual(overviewRows))view.OverviewHistory.ItemsSource=overviewRows;
         }
         void UpdateQueue()
         {
             string[] queued;
             lock (queueGate) queued = retryOffer is { } retry ? [retry.File, ..outgoingFiles] : outgoingFiles.ToArray();
+            view.SetTransferCount(queued.Length + (transferActive ? 1 : 0));
+            var queueRows = queued.Select(path => new QueueEntry(path, queuePaused ? "Paused" : "Queued")).ToArray();
+            if (view.QueuedFiles.ItemsSource is not QueueEntry[] oldQueue || !oldQueue.SequenceEqual(queueRows)) view.QueuedFiles.ItemsSource = queueRows;
+            var clipboardValue = lastClipboardText;
+            var clipboardPreview = string.IsNullOrWhiteSpace(clipboardValue) ? "No clipboard text yet" : clipboardValue.Length > 240 ? clipboardValue[..240] + "…" : clipboardValue;
+            if (view.ClipboardPreview.Text != clipboardPreview) view.ClipboardPreview.Text = clipboardPreview;
+            if (view.OverviewClipboardPreview.Text != clipboardPreview) view.OverviewClipboardPreview.Text = clipboardPreview;
             view.QueueCount.Text = queued.Length == 0 ? "No files waiting" : $"{queued.Length} waiting · " + string.Join(", ", queued.Take(3).Select(Path.GetFileName)) + (queued.Length > 3 ? " …" : "");
             view.QueuePause.Content = queuePaused ? "\uE768" : "\uE769";
             var queueAction = queuePaused ? "Resume queue" : "Pause queue";
             view.QueuePause.ToolTip = queueAction;
             System.Windows.Automation.AutomationProperties.SetName(view.QueuePause, queueAction);
             view.QueueClear.IsEnabled = queued.Length > 0;
+            UpdateTransferVisibility();
         }
         view.QueuePause.Click += (_, _) =>
         {
@@ -373,9 +572,9 @@ internal static class Program
         UpdateQueue();
         void ShowTransferFilter(int selected)
         {
-            view.QueueCard.Visibility = selected == 2 ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
-            view.HistoryHeading.Visibility = selected == 1 ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
-            view.History.Visibility = view.HistoryHeading.Visibility;
+            transferFilter = selected;
+            RefreshDashboard();
+            UpdateTransferVisibility();
             var buttons = new[] { view.FilterAll, view.FilterActive, view.FilterHistory };
             for (var index = 0; index < buttons.Length; index++)
             {
@@ -391,6 +590,15 @@ internal static class Program
         view.FilterActive.Click += (_, _) => ShowTransferFilter(1);
         view.FilterHistory.Click += (_, _) => ShowTransferFilter(2);
         ShowTransferFilter(0);
+        view.QueuedFiles.AddHandler(System.Windows.Controls.Button.ClickEvent, new System.Windows.RoutedEventHandler((_, e) =>
+        {
+            if (e.OriginalSource is System.Windows.Controls.Button { DataContext: QueueEntry row } && RemoveQueuedFile(row.FullPath))
+            {
+                UpdateQueue();
+                SetStatus($"Removed {row.FileName} from the send queue.");
+            }
+        }));
+        view.EmptyChoose.Click += (_, _) => ChooseFile();
         view.Clear.Click+=(_,_)=>{recent.Clear();SaveHistory();};
         view.History.AddHandler(System.Windows.Controls.Button.ClickEvent,new System.Windows.RoutedEventHandler((_,e)=>{
             if(e.OriginalSource is not System.Windows.Controls.Button button || button.DataContext is not Entry row || row.Path is not string path)return;
@@ -402,7 +610,8 @@ internal static class Program
                 else System.Diagnostics.Process.Start("rundll32.exe","shell32.dll,OpenAs_RunDLL \""+path+"\"");
             } catch(Exception ex) when(ex is IOException or System.ComponentModel.Win32Exception){MessageBox.Show(window,ex.Message);}
         }));
-                refreshUi=RefreshDashboard;
+        view.PageChanged += RefreshDashboard;
+        refreshUi=RefreshDashboard;
         UpdatePairingStatus();
         RefreshDashboard();
         view.ManualCode.Click += (_, _) =>
@@ -425,29 +634,93 @@ internal static class Program
                 qrSecret = ticket = RandomNumberGenerator.GetBytes(32);
                 enrollmentDeadline = Environment.TickCount64 + 120_000;
             }
-            UpdatePairingStatus();
             using var data=QRCoder.QRCodeGenerator.GenerateQrCode("airbridge:v2:"+Convert.ToBase64String(ticket),QRCoder.QRCodeGenerator.ECCLevel.M);
             using var png=new QRCoder.PngByteQRCode(data);
             using var stream=new MemoryStream(png.GetGraphic(8));
-            using var bitmap=Image.FromStream(stream);
-            using var dialog=new Form { Text="Scan in AirBridge on Android", ClientSize=bitmap.Size, BackgroundImage=bitmap, StartPosition=FormStartPosition.CenterParent };
-            dialog.ShowDialog(window);
+            var image = new System.Windows.Media.Imaging.BitmapImage();
+            image.BeginInit();
+            image.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            image.StreamSource = stream;
+            image.EndInit();
+            image.Freeze();
+            view.PairingQrImage.Source = image;
+            UpdatePairingStatus();
         };
-        var menu = new ContextMenuStrip();
-        menu.Items.Add("Open", null, (_, _) => OpenWindow());
-        menu.Items.Add("Reset pairing",null,(_,_)=>Reset());
-        menu.Items.Add("Quit AirBridge", null, (_, _) => { exitRequested = true; Application.Exit(); });
+        var lightTray = Microsoft.Win32.Registry.GetValue(
+            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "AppsUseLightTheme", 0) is int themeValue && themeValue != 0;
+        var trayView = new TrayPanel(lightTray);
+        using var trayPopup = new Form {
+            FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual,
+            TopMost = true, Width = 330, Height = 250, BackColor = lightTray ? Color.FromArgb(248, 250, 252) : Color.FromArgb(17, 24, 39)
+        };
+        trayPopup.Controls.Add(new System.Windows.Forms.Integration.ElementHost { Dock = DockStyle.Fill, Child = trayView });
+        trayPopup.Deactivate += (_, _) => trayPopup.Hide();
+        trayView.Open.Click += (_, _) => { trayPopup.Hide(); OpenWindow(); };
+        trayView.Send.Click += (_, _) => { trayPopup.Hide(); OpenWindow(); ChooseFile(); };
+        trayView.Quit.Click += (_, _) => { trayPopup.Hide(); exitRequested = true; Application.Exit(); };
+        trayView.Clipboard.Click += (_, _) =>
+        {
+            view.Sync.IsChecked = trayView.Clipboard.IsChecked;
+            view.OverviewSync.IsChecked = view.Sync.IsChecked;
+            SaveClipboardPreference();
+        };
+        void RefreshTrayPopup()
+        {
+            bool connected;
+            lock (peerGate) connected = authenticatedPeer;
+            var trayState = connected ? "CONNECTED" : pairingSecret.Length != 32 ? "PAIRING REQUIRED" : wifiStatus;
+            trayView.Connection.Text = trayState switch
+            {
+                "CONNECTED" => "Local Wi-Fi · Connected",
+                "DISCONNECTED" => "Disconnected",
+                "RECONNECTING" => "Reconnecting…",
+                "UNAVAILABLE" => "Connection needs attention",
+                "PAIRING REQUIRED" => "Pairing required",
+                _ => "Waiting for connection"
+            };
+            var dotColor = trayState switch { "CONNECTED" => "#10B981", "DISCONNECTED" => "#94A3B8", "UNAVAILABLE" => "#EF4444", "PAIRING REQUIRED" => "#818CF8", _ => "#FBBF24" };
+            trayView.StatusDot.Fill = (System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString(dotColor)!;
+            trayView.Clipboard.IsChecked = clipboardSync;
+            var desiredHeight = transferActive ? 320 : 250;
+            if (trayPopup.Visible && trayPopup.Height != desiredHeight)
+            {
+                var area = Screen.FromControl(trayPopup).WorkingArea;
+                var bottom = trayPopup.Bottom;
+                trayPopup.Height = desiredHeight;
+                trayPopup.Top = Math.Clamp(bottom - desiredHeight, area.Top, Math.Max(area.Top, area.Bottom - desiredHeight));
+            }
+            trayView.ProgressCard.Visibility = transferActive ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+            trayView.Progress.Value = meter;
+            trayView.ProgressText.Text = string.IsNullOrWhiteSpace(speed) ? "Transfer in progress" : speed;
+        }
+        using var trayRefresh = new System.Windows.Forms.Timer { Interval = 500 };
+        trayRefresh.Tick += (_, _) => { if (trayPopup.Visible) RefreshTrayPopup(); };
+        trayRefresh.Start();
+        void ShowTrayPopup()
+        {
+            if (trayPopup.Visible) { trayPopup.Hide(); return; }
+            RefreshTrayPopup();
+            trayPopup.Height = transferActive ? 320 : 250;
+            var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+            var gap = Math.Max(8, trayPopup.DeviceDpi * 12 / 96);
+            trayPopup.Location = new Point(Math.Max(area.Left, area.Right - trayPopup.Width - gap),
+                Math.Max(area.Top, area.Bottom - trayPopup.Height - gap));
+            trayPopup.Show();
+            trayPopup.Activate();
+        }
         trayIcon = BuildTrayIcon();
         window.Icon = trayIcon;
-        tray = new NotifyIcon { Text = "AirBridge", Icon = trayIcon, Visible = true, ContextMenuStrip = menu };
-        tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenWindow(); };
+        tray = new NotifyIcon { Text = "AirBridge", Icon = trayIcon, Visible = true };
+        tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenWindow(); else if (e.Button == MouseButtons.Right) ShowTrayPopup(); };
         tray.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenWindow(); };
         window.FormClosing += (_, e) =>
         {
-            if (exitRequested) return;
+            if (exitRequested || !minimizeOnClose) return;
             e.Cancel = true;
             window.Hide();
         };
+        window.FormClosed += (_, _) => { if (!exitRequested) { exitRequested = true; Application.Exit(); } };
         Application.ApplicationExit += (_, _) => Stop();
         var backgroundMode = args.Contains("--background", StringComparer.OrdinalIgnoreCase);
         _ = window.Handle;
@@ -456,16 +729,18 @@ internal static class Program
         Application.Run(new ApplicationContext());
     }
 
-    private static void EnableStartup()
+    private static void ConfigureStartup(bool enabled, bool minimized)
     {
         var executable = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(executable)) return;
         try
         {
             using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
-            key?.SetValue("AirBridge", $"\"{executable}\" --background");
+            if (enabled) key?.SetValue("AirBridge", $"\"{executable}\"" + (minimized ? " --background" : ""));
+            else key?.DeleteValue("AirBridge", false);
         }
-        catch (UnauthorizedAccessException) { }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+        { SetStatus("Windows startup setting could not be updated."); }
     }
 
     private static void OpenWindow()
@@ -514,10 +789,13 @@ internal static class Program
             EndCap = System.Drawing.Drawing2D.LineCap.Round,
             LineJoin = System.Drawing.Drawing2D.LineJoin.Round
         };
-        graphics.DrawRectangle(pen, ox + 5f * scale, oy + 5f * scale, 15f * scale, 13f * scale);
-        graphics.DrawRectangle(pen, ox + 12f * scale, oy + 12f * scale, 15f * scale, 13f * scale);
-        graphics.DrawLine(pen, ox + 8f * scale, oy + 9f * scale, ox + 15f * scale, oy + 9f * scale);
-        graphics.DrawLine(pen, ox + 15f * scale, oy + 16f * scale, ox + 24f * scale, oy + 16f * scale);
+        pen.Width = 3.1f * scale;
+        graphics.DrawBezier(pen, ox + 6.5f * scale, oy + 16.5f * scale, ox + 9.2f * scale, oy + 8.5f * scale, ox + 22.8f * scale, oy + 8.5f * scale, ox + 25.5f * scale, oy + 16.5f * scale);
+        pen.Width = 2.75f * scale;
+        graphics.DrawBezier(pen, ox + 11f * scale, oy + 23.75f * scale, ox + 13.8f * scale, oy + 26f * scale, ox + 18.2f * scale, oy + 26f * scale, ox + 21f * scale, oy + 23.75f * scale);
+        using var dots = new SolidBrush(color);
+        graphics.FillEllipse(dots, ox + 3.25f * scale, oy + 16.75f * scale, 6.5f * scale, 6.5f * scale);
+        graphics.FillEllipse(dots, ox + 22.25f * scale, oy + 16.75f * scale, 6.5f * scale, 6.5f * scale);
     }
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -589,13 +867,13 @@ internal static class Program
         var generation = Volatile.Read(ref pairingGeneration);
         try
         {
-            SetStatus("Android TCP connected; waiting for pairing hello…");
+            SetStatus("Android TCP connected; waiting for pairing hello…", onlyWhenDisconnected: true);
             using var reader = new FrameReader(args.Socket.InputStream);
             using var writer = new DataWriter(args.Socket.OutputStream);
             var hello = await reader.ReadLineAsync(handshakeTimeout.Token);
             if (hello is null) return;
-            SetStatus("Android hello received; checking pairing…");
-            SetStatus("Android connected; checking pairing code…");
+            SetStatus("Android hello received; checking pairing…", onlyWhenDisconnected: true);
+            SetStatus("Android connected; checking pairing code…", onlyWhenDisconnected: true);
             using var helloJson = JsonDocument.Parse(hello);
             if (helloJson.RootElement.GetProperty("type").GetString() != "pair_hello")
                 throw new InvalidDataException("Pairing handshake required");
@@ -749,7 +1027,7 @@ internal static class Program
                 cancelRequested = false;
                 SetStatus("Transfer canceled. Reconnecting to Android…");
             }
-            else SetStatus($"Peer connection failed: {e.GetType().Name}: {e.Message}");
+            else SetStatus($"Peer connection failed: {e.GetType().Name}: {e.Message}", onlyWhenDisconnected: !ownsSession);
         }
         finally
         {
@@ -1088,7 +1366,7 @@ internal static class Program
             var type = root.GetProperty("type").GetString();
             if (type == "clipboard.update")
             {
-                if (clipboardSync == true)
+                if (clipboardReceive)
                 {
                     var text = root.GetProperty("text").GetString() ?? "";
                     if (text.Length > 0 && text.Length <= 64 * 1024)
@@ -1229,10 +1507,11 @@ internal static class Program
         {
             var paired = pairingSecret.Length == 32;
             var code = manualSecret is null ? null : Encoding.ASCII.GetString(manualSecret);
-            value = paired ? "Already paired" : code is not null ? $"{code[..4]}  {code[4..]}" : "Pair your Android phone";
+            value = paired ? "Already paired" : code is not null ? $"{code[..4]}  {code[4..]}" : qrSecret is not null ? "Scan QR code" : "Pair your Android phone";
             instruction = paired ? "Reset pairing to connect a different phone."
                 : code is not null ? "Enter this code on a trusted Wi-Fi network. It expires after two minutes."
-                : "Use the one-time QR code. A temporary manual code is available if you cannot scan.";
+                : qrSecret is not null ? "Scan this one-time code with AirBridge on Android. It expires after two minutes."
+                : "Generate a one-time QR code or a temporary manual code.";
         }
         void Apply()
         {
@@ -1303,21 +1582,24 @@ internal static class Program
         catch (Exception e) { SetStatus($"BLE unavailable: {e.Message}\nWi-Fi TCP listening on port 42873"); }
     }
 
-    private static void SetStatus(string value)
+    private static void SetStatus(string value, bool onlyWhenDisconnected = false)
     {
         void Apply()
         {
+            if (onlyWhenDisconnected) { lock (peerGate) { if (authenticatedPeer) return; } }
             var lines = value.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             status = lines.Length > 1 ? $"{lines[0]} · {lines[1]}" : value;
-            var lower = value.ToLowerInvariant();
+            var lower = value.ToLowerInvariant().Replace("wi-fi", "wifi");
             if (lower.Contains("connected to android"))
                 wifiStatus="CONNECTED";
             else if (lower.Contains("wifi discovery active") || lower.Contains("wifi tcp listener active"))
                 wifiStatus="LISTENING";
             else if (lower.Contains("wifi discovery failed"))
                 wifiStatus="UNAVAILABLE";
-            else if (lower.Contains("disconnected") || lower.Contains("retry"))
+            else if (lower.Contains("retry") || lower.Contains("reconnect"))
                 wifiStatus="RECONNECTING";
+            else if (lower.Contains("disconnected"))
+                wifiStatus="DISCONNECTED";
             if (lower.Contains("ble unavailable"))
                 bleStatus="UNAVAILABLE";
             else if (nearby || lower.Contains("ble peer detected"))

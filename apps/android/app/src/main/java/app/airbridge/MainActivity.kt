@@ -1,11 +1,11 @@
 package app.airbridge
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -30,6 +30,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -144,11 +146,13 @@ class MainActivity : ComponentActivity() {
                     clipboardReceive = clipboardReceive,
                     onClipboardReceive = {
                         clipboardReceive = it
+                        if (!it && !clipboardAutoSend) TransferMeter.clipboardPreview.value = null
                         getSharedPreferences("airbridge", MODE_PRIVATE).edit().putBoolean("clipboard_receive", it).apply()
                     },
                     clipboardAutoSend = clipboardAutoSend,
                     onClipboardAutoSend = { enabled ->
                         clipboardAutoSend = enabled
+                        if (!enabled && !clipboardReceive) TransferMeter.clipboardPreview.value = null
                         val prefs = getSharedPreferences("airbridge", MODE_PRIVATE).edit().putBoolean("clipboard_auto_send", enabled)
                         if (enabled) prefs.putString("android_clipboard_last_sent_hash", currentClipboardText()?.let(::clipboardHash))
                         prefs.apply()
@@ -328,6 +332,15 @@ private fun AirBridgeTheme(content: @Composable () -> Unit) {
         onBackground = Color(0xFF111827), onSurface = Color(0xFF111827), onSurfaceVariant = Color(0xFF4B5563),
         outline = Color(0xFFD0D7DE)
     )
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.SideEffect {
+        val activity = view.context as? android.app.Activity
+        if (activity != null) {
+            val controller = androidx.core.view.WindowCompat.getInsetsController(activity.window, view)
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
+        }
+    }
     MaterialTheme(colorScheme = colors, content = content)
 }
 
@@ -357,19 +370,42 @@ private fun AirBridgeHome(
     onDeclineIncoming: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var confirmCancelTransfer by remember { mutableStateOf(false) }
     var pairingMode by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("QR") }
     var transferFilter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("All") }
+    var transferMenuExpanded by remember { mutableStateOf(false) }
     val connected = TransferMeter.connected.value
+    val pairingError = connectionStatus.contains("rejected", true)
+    val discoveryError = connectionStatus.contains("discovery failed", true)
+    val reconnecting = connectionStatus.startsWith("Retry:", true) || connectionStatus.contains("connection lost", true)
+    val connectionLabel = when {
+        connected -> "Connected"
+        pairingError || discoveryError -> "Attention needed"
+        !backgroundEnabled -> "Stopped"
+        reconnecting -> "Reconnecting…"
+        else -> "Waiting for Windows"
+    }
+    val connectionColor = when {
+        connected -> if (androidx.compose.foundation.isSystemInDarkTheme()) Color(0xFF34D399) else Color(0xFF15803D)
+        pairingError || discoveryError -> MaterialTheme.colorScheme.error
+        backgroundEnabled && reconnecting -> if (androidx.compose.foundation.isSystemInDarkTheme()) Color(0xFFFBBF24) else Color(0xFFB45309)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
     var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Home") }
-    val headerMotion = TopAppBarDefaults.enterAlwaysScrollBehavior()
     Scaffold(
-        modifier = Modifier.nestedScroll(headerMotion.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 listOf("Home", "Transfers", "Pairing", "Settings").forEach { tab ->
                     NavigationBarItem(selected = page == tab, onClick = { page = tab },
-                        icon = { NavigationSymbol(tab) },
+                        icon = {
+                            val transferCount = TransferMeter.queueItems.value.size + if (TransferMeter.live.value != null) 1 else 0
+                            BadgedBox(badge = {
+                                if (tab == "Transfers" && transferCount > 0) Badge(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) {
+                                    Text(if (transferCount > 99) "99+" else transferCount.toString())
+                                }
+                            }) { NavigationSymbol(tab) }
+                        },
                         label = { Text(tab) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = MaterialTheme.colorScheme.primary,
@@ -383,25 +419,24 @@ private fun AirBridgeHome(
         },
         topBar = {
             TopAppBar(
-                scrollBehavior = headerMotion,
                 title = {
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         AirBridgeMark(Modifier.size(32.dp))
                         Column {
-                            Text(if (page == "Home") "AirBridge" else page, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
-                            Text("LOCAL WI-FI COMPANION", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
+                            Text("AirBridge", fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
+                            Text(if (connected) "Windows PC · Connected" else "Local Wi-Fi companion", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 },
                 actions = {
                     Box {
-                        IconButton(onClick = { menuExpanded = true }) { Text("⋮", fontSize = 24.sp) }
+                        IconButton(onClick = { menuExpanded = true }, modifier = Modifier.semantics { contentDescription = "More options" }) { Text("⋮", fontSize = 24.sp) }
                         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                             DropdownMenuItem(text = { Text("Forget Windows") }, onClick = { menuExpanded = false; onForget() }, enabled = paired)
                         }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
             )
         }
     ) { insets ->
@@ -409,26 +444,36 @@ private fun AirBridgeHome(
         LaunchedEffect(page) { scroll.scrollTo(0) }
         val base = MaterialTheme.colorScheme.background
         Column(
-            Modifier.fillMaxSize().background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.surfaceVariant,base,base))).padding(insets).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp),
+            Modifier.fillMaxSize().background(base).padding(insets).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (page == "Pairing" || page == "Home") {
             if (!paired && page == "Home") {
                 AirBridgeCard {
                     Text("Connect to your Windows PC", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text("Pair your devices to share files and clipboard text.")
+                    Text("Pair your devices to share files and clipboard text.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     AuroraButton(onClick = { page = "Pairing" }, enabled = true, modifier = Modifier.fillMaxWidth()) { Text("Set up pairing") }
                 }
-            } else if (!paired) {
+            } else if (page == "Pairing") {
                 AirBridgeCard {
                     Text("Connect to your Windows PC", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text("Keep both devices on the same Wi-Fi. Scan the one-time QR code or use a temporary manual code from Windows.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    Text(if (paired) "Scan a new code to replace the currently paired Windows PC." else "Keep both devices on the same Wi-Fi. Scan the one-time QR code or use a temporary manual code from Windows.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         FilterChip(selected = pairingMode == "QR", onClick = { pairingMode = "QR" }, label = { Text("Scan QR") }, modifier = Modifier.weight(1f), colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = .18f), selectedLabelColor = MaterialTheme.colorScheme.primary))
                         FilterChip(selected = pairingMode == "Code", onClick = { pairingMode = "Code" }, label = { Text("8-digit code") }, modifier = Modifier.weight(1f), colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = .18f), selectedLabelColor = MaterialTheme.colorScheme.primary))
                     }
                     if (pairingMode == "QR") {
-                        Text("Open Pairing on Windows and show the QR code.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Surface(
+                            modifier = Modifier.align(androidx.compose.ui.Alignment.CenterHorizontally).size(150.dp),
+                            shape = RoundedCornerShape(18.dp),
+                            border = androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = .6f)),
+                            color = MaterialTheme.colorScheme.background
+                        ) {
+                            Box(contentAlignment = androidx.compose.ui.Alignment.Center, modifier = Modifier.padding(16.dp)) {
+                                Text("Open the Windows QR code, then tap Scan", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                         AuroraButton(onClick = scan, enabled = true, modifier = Modifier.fillMaxWidth()) { Text("Scan Windows QR code") }
                     } else {
                         OutlinedTextField(
@@ -446,23 +491,54 @@ private fun AirBridgeHome(
                 AirBridgeCard {
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.size(42.dp)) {
-                            Box(contentAlignment = androidx.compose.ui.Alignment.Center) { Text("PC", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, fontSize = 14.sp) }
+                            Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                val iconColor = MaterialTheme.colorScheme.primary
+                                Canvas(Modifier.size(23.dp)) {
+                                    val stroke = 1.8.dp.toPx()
+                                    drawRoundRect(color = iconColor, topLeft = androidx.compose.ui.geometry.Offset(size.width * .12f, size.height * .14f), size = androidx.compose.ui.geometry.Size(size.width * .76f, size.height * .56f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()), style = Stroke(width = stroke))
+                                    drawLine(iconColor, androidx.compose.ui.geometry.Offset(size.width * .5f, size.height * .7f), androidx.compose.ui.geometry.Offset(size.width * .5f, size.height * .86f), strokeWidth = stroke, cap = StrokeCap.Round)
+                                    drawLine(iconColor, androidx.compose.ui.geometry.Offset(size.width * .32f, size.height * .86f), androidx.compose.ui.geometry.Offset(size.width * .68f, size.height * .86f), strokeWidth = stroke, cap = StrokeCap.Round)
+                                }
+                            }
                         }
                         Column(Modifier.weight(1f)) {
                             Text("Windows PC", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text(if (connected) "Paired · Connected" else "Paired · Waiting for connection", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(if (connected) "Paired · Connected" else "Pairing saved · Waiting for connection", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        SignalPill("Wi-Fi TCP", if (connected) "Connected" else "Waiting", if (connected) Color(0xFF15803D) else Color(0xFFB45309), Modifier.weight(1f))
-                        SignalPill("BLE presence", "Not detected", Color(0xFF1D4ED8), Modifier.weight(1f))
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween) {
+                        Surface(shape = RoundedCornerShape(50), color = connectionColor.copy(alpha = .12f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, connectionColor.copy(alpha = .45f))) {
+                            Text("●  $connectionLabel", modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                color = connectionColor, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text("BLE not monitored", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall)
                     }
-                    Text(connectionStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!connected) Text(connectionStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     AuroraButton(onClick = onSendFile, enabled = backgroundEnabled,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Send files") }
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Canvas(Modifier.size(20.dp)) {
+                                val w = 2.dp.toPx()
+                                drawLine(Color.White, androidx.compose.ui.geometry.Offset(size.width * .5f, size.height * .62f), androidx.compose.ui.geometry.Offset(size.width * .5f, size.height * .12f), w, cap = StrokeCap.Round)
+                                drawLine(Color.White, androidx.compose.ui.geometry.Offset(size.width * .3f, size.height * .32f), androidx.compose.ui.geometry.Offset(size.width * .5f, size.height * .12f), w, cap = StrokeCap.Round)
+                                drawLine(Color.White, androidx.compose.ui.geometry.Offset(size.width * .7f, size.height * .32f), androidx.compose.ui.geometry.Offset(size.width * .5f, size.height * .12f), w, cap = StrokeCap.Round)
+                                val tray = Path().apply { moveTo(size.width * .15f, size.height * .62f); lineTo(size.width * .15f, size.height * .86f); lineTo(size.width * .85f, size.height * .86f); lineTo(size.width * .85f, size.height * .62f) }
+                                drawPath(tray, Color.White, style = Stroke(width = w, cap = StrokeCap.Round))
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text("Send files")
+                        }
                 }
                 AirBridgeCard {
                     PreferenceRow("Clipboard sync", "Send copied text when AirBridge is open.", clipboardAutoSend, onClipboardAutoSend)
+                    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Latest clipboard text", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(TransferMeter.clipboardPreview.value?.takeIf { it.isNotBlank() } ?: "No clipboard text yet", style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
+                    }
                     Text("Android checks clipboard text while AirBridge is in front.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (!clipboardAutoSend) OutlinedButton(onClick = onManualClipboardSend, enabled = backgroundEnabled, modifier = Modifier.fillMaxWidth()) { Text("Send current clipboard") }
                 }
@@ -470,17 +546,13 @@ private fun AirBridgeHome(
                     AirBridgeCard {
                         Text("Active transfer", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(label, style = MaterialTheme.typography.bodySmall)
-                        androidx.compose.material3.LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                        AuroraProgress(fraction)
                         TextButton(onClick = { page = "Transfers" }) { Text("View transfer") }
                     }
                 }
             }
             }
-            if ((page == "Home" || page == "Pairing") &&
-                (connectionStatus.contains("rejected", true) ||
-                    connectionStatus.startsWith("Retry:", true) ||
-                    connectionStatus.contains("discovery failed", true))) {
-                val pairingError = connectionStatus.contains("rejected", true)
+            if (!connected && (page == "Home" || page == "Pairing") && (pairingError || discoveryError)) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -494,66 +566,118 @@ private fun AirBridgeHome(
                             else "Check that both devices are on the same Wi-Fi network. AirBridge will keep trying.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer)
-                        if (pairingError && paired) TextButton(onClick = { onForget(); page = "Pairing" }) { Text("Forget and pair again") }
+                        if (pairingError && paired) TextButton(onClick = { onForget(); page = "Pairing" }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer)) { Text("Forget and pair again") }
                     }
                 }
             }
             if (page == "Pairing" && paired) {
                 AirBridgeCard {
                     Text("Windows PC", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(if (connected) "Paired · Connected" else "Paired · Waiting for connection")
-                    Text("Use the menu to forget Windows and pair another computer.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (connected) "Paired · Connected" else "Pairing saved · Waiting for connection")
+                    Text("Use the menu to forget this computer.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (page == "Transfers" && !paired) {
                 Text("Pair with Windows on the Pairing page to send files.")
             }
             if (page == "Transfers" && paired) {
-                AirBridgeCard {
-                    SectionHeading("Local file transfer", "SHA-256 VERIFIED")
-                    AuroraButton(onClick = onSendFile, enabled = backgroundEnabled,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Send a file to Windows") }
-                    if (transferFilter != "History") TransferMeter.live.value?.let { (fraction, label) ->
-                        val smooth = androidx.compose.animation.core.animateFloatAsState(fraction, androidx.compose.animation.core.tween(210), label="Transfer progress")
-                        Text(label)
-                        androidx.compose.material3.LinearProgressIndicator(progress = { smooth.value }, modifier = Modifier.fillMaxWidth())
-                        val context = androidx.compose.ui.platform.LocalContext.current
-                        if (TransferMeter.canPauseSend.value) OutlinedButton(onClick = {
-                            context.startService(Intent(context, AirBridgeService::class.java)
-                                .setAction(AirBridgeService.ACTION_PAUSE_SEND))
-                        }) { Text(if (TransferMeter.sendPaused.value) "Resume sending" else "Pause sending") }
-                        OutlinedButton(onClick = {
-                            context.startService(android.content.Intent(context, AirBridgeService::class.java)
-                                .setAction(AirBridgeService.ACTION_CANCEL_TRANSFER))
-                        }, modifier = Modifier.fillMaxWidth()) { Text("Cancel transfer and clear queue") }
-                    }
-                    val ctx = androidx.compose.ui.platform.LocalContext.current
-                    val prefs = remember { ctx.getSharedPreferences("airbridge",0) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf("All", "Active", "History").forEach { filter ->
-                            FilterChip(selected = transferFilter == filter, onClick = { transferFilter = filter }, label = { Text(filter) })
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                val prefs = remember { ctx.getSharedPreferences("airbridge",0) }
+                val noTransfers = TransferMeter.recent.value.isEmpty() && TransferMeter.queueItems.value.isEmpty() && TransferMeter.live.value == null
+                if (noTransfers) {
+                    Text("Transfers", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    AirBridgeCard {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text("No transfers yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text("Send a file or share one from another Android app.", textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            AuroraButton(onClick = onSendFile, enabled = backgroundEnabled, modifier = Modifier.heightIn(min = 48.dp)) { Text("Send a file") }
+                            if (!backgroundEnabled) Text("Turn on background connectivity in Settings to send files.", textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                    if (transferFilter != "History") {
-                    Text("Send queue", style = MaterialTheme.typography.titleMedium)
-                    val waiting = TransferMeter.queueNames.value
-                    Text(if (waiting.isEmpty()) "No files waiting" else
-                        "${waiting.size} waiting · " + waiting.take(3).joinToString(", ") +
-                            if (waiting.size > 3) " …" else "")
-                    Row {
-                        TextButton(enabled = backgroundEnabled, onClick = {
-                            ctx.startService(Intent(ctx, AirBridgeService::class.java)
-                                .setAction(AirBridgeService.ACTION_PAUSE_QUEUE))
-                        }) { Text(if (TransferMeter.queuePaused.value) "Resume queue" else "Pause queue") }
-                        TextButton(enabled = backgroundEnabled && waiting.isNotEmpty(), onClick = {
-                            ctx.startService(Intent(ctx, AirBridgeService::class.java)
-                                .setAction(AirBridgeService.ACTION_CLEAR_QUEUE))
-                        }) { Text("Clear waiting files") }
+                } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text("Transfers", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onSendFile, enabled = backgroundEnabled, modifier = Modifier.semantics { contentDescription = "Send a file" }) {
+                        Text("+", fontSize = 28.sp, color = if (backgroundEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Box {
+                        IconButton(onClick = { transferMenuExpanded = true }, modifier = Modifier.semantics { contentDescription = "Transfer options" }) {
+                            Text("⋮", fontSize = 24.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        DropdownMenu(expanded = transferMenuExpanded, onDismissRequest = { transferMenuExpanded = false }) {
+                            listOf("All", "Active", "History").forEach { filter ->
+                                DropdownMenuItem(text = { Text((if (transferFilter == filter) "✓  " else "    ") + when (filter) {
+                                    "Active" -> "Active and queued"
+                                    "History" -> "Transfer history"
+                                    else -> "All transfers"
+                                }) }, onClick = { transferFilter = filter; transferMenuExpanded = false })
+                            }
+                            if (TransferMeter.queueItems.value.isNotEmpty()) {
+                                HorizontalDivider()
+                                DropdownMenuItem(text = { Text(if (TransferMeter.queuePaused.value) "Resume queue" else "Pause queue") }, enabled = backgroundEnabled, onClick = {
+                                    transferMenuExpanded = false
+                                    ctx.startService(Intent(ctx, AirBridgeService::class.java).setAction(AirBridgeService.ACTION_PAUSE_QUEUE))
+                                })
+                                DropdownMenuItem(text = { Text("Clear waiting files") }, enabled = backgroundEnabled, onClick = {
+                                    transferMenuExpanded = false
+                                    ctx.startService(Intent(ctx, AirBridgeService::class.java).setAction(AirBridgeService.ACTION_CLEAR_QUEUE))
+                                })
+                            }
+                        }
+                    }
+                }
+                if (!backgroundEnabled) Text("Turn on background connectivity in Settings to send files.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (transferFilter != "All") Text(if (transferFilter == "Active") "Active and queued" else "Transfer history", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (transferFilter == "Active" && TransferMeter.live.value == null && TransferMeter.queueItems.value.isEmpty()) {
+                    AirBridgeCard { Text("No active transfers", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+                if (transferFilter != "History") TransferMeter.live.value?.let { (fraction, label) ->
+                    val smooth = androidx.compose.animation.core.animateFloatAsState(fraction, androidx.compose.animation.core.tween(210), label = "Transfer progress")
+                    AirBridgeCard {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(label.substringBefore(" · "), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                Text(label.substringAfter(" · ", "Transfer in progress"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            }
+                            if (TransferMeter.canPauseSend.value) {
+                                val action = if (TransferMeter.sendPaused.value) "Resume transfer" else "Pause transfer"
+                                IconButton(onClick = {
+                                    ctx.startService(Intent(ctx, AirBridgeService::class.java).setAction(AirBridgeService.ACTION_PAUSE_SEND))
+                                }, modifier = Modifier.semantics { contentDescription = action }) {
+                                    QueueActionIcon(if (TransferMeter.sendPaused.value) "play" else "pause")
+                                }
+                            }
+                            IconButton(onClick = { confirmCancelTransfer = true },
+                                modifier = Modifier.semantics { contentDescription = "Cancel transfer and clear queue" }) {
+                                QueueActionIcon("clear", MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        AuroraProgress(smooth.value)
+                    }                }
+                    if (transferFilter != "History" && TransferMeter.queueItems.value.isNotEmpty()) {
+                    val waiting = TransferMeter.queueItems.value
+                    waiting.forEach { item ->
+                        AirBridgeCard {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(item.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    Text(if (TransferMeter.queuePaused.value) "Queue paused" else "Queued", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                IconButton(enabled = backgroundEnabled, onClick = {
+                                    ctx.startService(Intent(ctx, AirBridgeService::class.java).setAction(AirBridgeService.ACTION_REMOVE_QUEUED).putExtra(AirBridgeService.EXTRA_QUEUE_ID, item.id))
+                                }, modifier = Modifier.semantics { contentDescription = "Remove ${item.name} from queue" }) {
+                                    QueueActionIcon("clear", MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
                     }
                     }
                     if (transferFilter != "Active") {
-                    Text("Recent transfers", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    if(TransferMeter.recent.value.isEmpty()) Text("No recent transfers")
+                    if(TransferMeter.recent.value.isEmpty() && transferFilter == "History") AirBridgeCard { Text("No recent transfers", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     TransferMeter.recent.value.forEach { raw ->
                         val row=remember(raw){runCatching { org.json.JSONObject(raw) }.getOrNull()}
                         val label = row?.optString("label") ?: raw
@@ -569,12 +693,21 @@ private fun AirBridgeHome(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
                             ) {
-                                Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface)
+                                val parts = label.split(" · ", limit = 4)
+                                val fileName = if (row != null && parts.size >= 3) parts[2] else parts.getOrElse(1) { parts[0] }
+                                val details = if (row != null && parts.size >= 3)
+                                    listOfNotNull(parts.getOrNull(0), parts.getOrNull(1), parts.getOrNull(3)).joinToString(" · ")
+                                else if (parts.size > 1) parts[0] else ""
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(fileName, style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                                    if (details.isNotBlank()) Text(details, style = MaterialTheme.typography.bodySmall,
+                                        color = if (transferError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                                 if (row != null && row.optString("uri").isNotBlank()) {
                                     val uri = android.net.Uri.parse(row.optString("uri"))
                                     if (row.optBoolean("outgoing")) {
-                                        TextButton(onClick = { onRetry(uri) }) { Text(if (transferError) "Retry" else "Send again") }
+                                        TextButton(onClick = { onRetry(uri) }, enabled = backgroundEnabled, colors = ButtonDefaults.textButtonColors(contentColor = if (transferError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)) { Text(if (transferError) "Retry" else "Send again") }
                                     } else {
                                         TextButton(onClick = {
                                             runCatching {
@@ -596,18 +729,15 @@ private fun AirBridgeHome(
                         TransferMeter.recent.value=emptyList()
                     }) { Text("Clear history") }
                     }
-                    Text("Send files to your paired Windows PC. The receiver approves each transfer.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                     if (status.contains("File", ignoreCase = true) || status.contains("transfer", ignoreCase = true)) StatusNote(status)
-
                 }
-
             }
             if (page == "Settings") {
                 val settingsContext = androidx.compose.ui.platform.LocalContext.current
                 val settingsPreferences = remember { settingsContext.getSharedPreferences("airbridge", android.content.Context.MODE_PRIVATE) }
                 var startAfterReboot by remember { mutableStateOf(settingsPreferences.getBoolean("start_after_reboot", true)) }
-                AirBridgeCard {
-                    Text("Battery settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                AirBridgeCard(attention = true) {
+                    Text("Battery optimization guidance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = if (androidx.compose.foundation.isSystemInDarkTheme()) Color(0xFFFBBF24) else Color(0xFF92400E))
                     Text("Allow background battery use so AirBridge can stay available when the screen locks.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton(onClick = {
@@ -644,7 +774,7 @@ private fun AirBridgeHome(
                     var folder by remember { mutableStateOf(prefs.getString("auto_folder",null)) }
                     val picker = androidx.activity.compose.rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
                         if(uri!=null) runCatching {
-                            ctx.contentResolver.takePersistableUriPermission(uri,3)
+                            ctx.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                             folder=uri.toString()
                             prefs.edit().putString("auto_folder",folder).apply()
                         }.onFailure { android.widget.Toast.makeText(ctx, "Could not use this folder. Choose another folder.", android.widget.Toast.LENGTH_LONG).show() }
@@ -677,10 +807,22 @@ private fun AirBridgeHome(
 
 
             }
-            Text("Private by design · No cloud account or hosted server", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
         }
     }
 
+    if (confirmCancelTransfer) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        AlertDialog(
+            onDismissRequest = { confirmCancelTransfer = false },
+            title = { Text("Cancel transfer?") },
+            text = { Text("This will cancel the current transfer and clear waiting files from the queue.") },
+            confirmButton = { TextButton(onClick = {
+                confirmCancelTransfer = false
+                context.startService(Intent(context, AirBridgeService::class.java).setAction(AirBridgeService.ACTION_CANCEL_TRANSFER))
+            }) { Text("Cancel transfer") } },
+            dismissButton = { TextButton(onClick = { confirmCancelTransfer = false }) { Text("Keep transferring") } }
+        )
+    }
     if (incomingTransferPending) AlertDialog(
         onDismissRequest = onDeclineIncoming,
         title = { Text("Receive file from Windows?") },
@@ -690,6 +832,24 @@ private fun AirBridgeHome(
     )
 }
 
+@Composable
+private fun QueueActionIcon(action: String, color: Color = androidx.compose.material3.LocalContentColor.current) {
+    Canvas(Modifier.size(20.dp)) {
+        val stroke = 1.8.dp.toPx()
+        fun p(x: Float, y: Float) = androidx.compose.ui.geometry.Offset(x * size.width, y * size.height)
+        fun line(x1: Float, y1: Float, x2: Float, y2: Float) =
+            drawLine(color, p(x1, y1), p(x2, y2), strokeWidth = stroke, cap = StrokeCap.Round)
+        when (action) {
+            "pause" -> { line(.35f, .2f, .35f, .8f); line(.65f, .2f, .65f, .8f) }
+            "play" -> { line(.3f, .2f, .75f, .5f); line(.75f, .5f, .3f, .8f); line(.3f, .8f, .3f, .2f) }
+            else -> {
+                line(.2f, .25f, .8f, .25f); line(.4f, .15f, .6f, .15f)
+                line(.3f, .25f, .35f, .85f); line(.7f, .25f, .65f, .85f)
+                line(.35f, .85f, .65f, .85f); line(.45f, .4f, .45f, .7f); line(.55f, .4f, .55f, .7f)
+            }
+        }
+    }
+}
 @Composable
 private fun NavigationSymbol(tab: String) {
     val color = androidx.compose.material3.LocalContentColor.current
@@ -708,29 +868,40 @@ private fun NavigationSymbol(tab: String) {
                 line(.45f, .62f, .57f, .62f); line(.57f, .62f, .57f, .84f)
             }
             "Transfers" -> {
-                line(.18f, .34f, .78f, .34f); line(.63f, .2f, .78f, .34f); line(.63f, .48f, .78f, .34f)
-                line(.82f, .67f, .22f, .67f); line(.37f, .53f, .22f, .67f); line(.37f, .81f, .22f, .67f)
+                line(.34f, .82f, .34f, .18f); line(.2f, .33f, .34f, .18f); line(.48f, .33f, .34f, .18f)
+                line(.66f, .18f, .66f, .82f); line(.52f, .67f, .66f, .82f); line(.8f, .67f, .66f, .82f)
             }
             "Pairing" -> {
-                drawRoundRect(color, topLeft = point(.25f, .1f), size = androidx.compose.ui.geometry.Size(width * .5f, height * .8f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(width * .08f), style = Stroke(stroke))
-                line(.42f, .2f, .58f, .2f); drawCircle(color, radius = stroke * .65f, center = point(.5f, .8f))
+                fun corner(x: Float, y: Float) {
+                    drawRoundRect(color, topLeft = point(x, y), size = androidx.compose.ui.geometry.Size(width * .25f, height * .25f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(width * .025f), style = Stroke(stroke))
+                }
+                corner(.13f, .13f); corner(.62f, .13f); corner(.13f, .62f)
+                line(.62f, .62f, .62f, .85f); line(.62f, .85f, .85f, .85f); line(.8f, .62f, .86f, .62f); line(.86f, .62f, .86f, .7f)
             }
             else -> {
-                drawCircle(color, radius = width * .27f, center = point(.5f, .5f), style = Stroke(stroke))
-                drawCircle(color, radius = width * .08f, center = point(.5f, .5f), style = Stroke(stroke))
-                line(.5f, .1f, .5f, .22f); line(.5f, .78f, .5f, .9f)
-                line(.1f, .5f, .22f, .5f); line(.78f, .5f, .9f, .5f)
+                val gear = Path().apply {
+                    for (i in 0 until 32) {
+                        val angle = 2.0 * Math.PI * i / 32.0
+                        val radius = if (i % 4 == 1 || i % 4 == 2) .42f else .33f
+                        val x = width * (.5f + radius * kotlin.math.cos(angle).toFloat())
+                        val y = height * (.5f + radius * kotlin.math.sin(angle).toFloat())
+                        if (i == 0) moveTo(x, y) else lineTo(x, y)
+                    }
+                    close()
+                }
+                drawPath(gear, color, style = Stroke(stroke, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                drawCircle(color, radius = width * .12f, center = point(.5f, .5f), style = Stroke(stroke))
             }
         }
     }
 }
 @Composable
-private fun AirBridgeCard(content: @Composable ColumnScope.() -> Unit) {
+private fun AirBridgeCard(attention: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (attention) Color(0xFF92620C) else MaterialTheme.colorScheme.outline),
+        colors = CardDefaults.cardColors(containerColor = if (!attention) MaterialTheme.colorScheme.surface else if (androidx.compose.foundation.isSystemInDarkTheme()) Color(0xFF241C0F) else Color(0xFFFFF7E6))
     ) { Column(Modifier.animateContentSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content) }
 }
 
@@ -742,15 +913,6 @@ private fun SectionHeading(title: String, eyebrow: String) {
     }
 }
 
-@Composable
-private fun SignalPill(title: String, value: String, accent: Color, modifier: Modifier = Modifier) {
-    Surface(modifier, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 0.6.sp)
-            Text(value, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = accent)
-        }
-    }
-}
 
 @Composable
 private fun PreferenceRow(title: String, description: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit, enabled: Boolean = true) {
@@ -772,24 +934,27 @@ private fun StatusNote(text: String) {
 
 @Composable
 private fun AirBridgeMark(modifier: Modifier = Modifier) {
-    val color = MaterialTheme.colorScheme.primary
-    Canvas(modifier) {
-        val stroke = Stroke(width = size.minDimension * 0.09f, cap = StrokeCap.Round)
-        val upper = Path().apply {
-            moveTo(size.width * 0.23f, size.height * 0.53f)
-            cubicTo(size.width * 0.29f, size.height * 0.12f, size.width * 0.71f, size.height * 0.12f, size.width * 0.77f, size.height * 0.53f)
-        }
-        val lower = Path().apply {
-            moveTo(size.width * 0.36f, size.height * 0.72f)
-            cubicTo(size.width * 0.45f, size.height * 0.88f, size.width * 0.55f, size.height * 0.88f, size.width * 0.64f, size.height * 0.72f)
-        }
-        drawPath(upper, color, style = stroke)
-        drawPath(lower, color, style = stroke)
-        drawCircle(color, radius = size.minDimension * 0.1f, center = androidx.compose.ui.geometry.Offset(size.width * 0.2f, size.height * 0.63f))
-        drawCircle(color, radius = size.minDimension * 0.1f, center = androidx.compose.ui.geometry.Offset(size.width * 0.8f, size.height * 0.63f))
+    Box(modifier.background(Brush.linearGradient(listOf(Color(0xFF1E293B), Color(0xFF0F172A))), RoundedCornerShape(10.dp)),
+        contentAlignment = androidx.compose.ui.Alignment.Center) {
+        androidx.compose.foundation.Image(
+            painter = androidx.compose.ui.res.painterResource(R.drawable.ic_launcher_foreground),
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
-
+@Composable
+private fun AuroraProgress(value: Float) {
+    val fraction = if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
+    Box(
+        Modifier.fillMaxWidth().height(6.dp)
+            .progressSemantics(fraction)
+            .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+    ) {
+        Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(
+            Brush.horizontalGradient(listOf(Color(0xFF3B82F6), Color(0xFF6366F1), Color(0xFF10B981))), CircleShape))
+    }
+}
 @Composable
 private fun AuroraButton(onClick:()->Unit, enabled:Boolean, modifier:Modifier, content:@Composable RowScope.()->Unit) {
     val interaction=remember { androidx.compose.foundation.interaction.MutableInteractionSource() }

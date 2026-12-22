@@ -43,8 +43,10 @@ import android.util.Base64
 
 private val AIRBRIDGE_UUID = UUID.fromString("3bb1b27c-9b4a-4fe1-a578-2e1bb9f82110")
 
+internal data class QueuedFileView(val id: String, val name: String)
+
 class AirBridgeService : Service() {
-    private data class PendingFile(val uri: Uri, val name: String, val size: Long, val retried: Boolean = false, val resumeId: String? = null, val attempts: Int = 0, val readyAt: Long = 0)
+    private data class PendingFile(val uri: Uri, val name: String, val size: Long, val retried: Boolean = false, val resumeId: String? = null, val attempts: Int = 0, val readyAt: Long = 0, val queueId: String = UUID.randomUUID().toString())
     private data class TransferDecision(val id: String, val destination: Uri?)
     // One worker blocks in accept(); additional workers handle outgoing peer connections.
     private val executor = Executors.newCachedThreadPool()
@@ -64,7 +66,7 @@ class AirBridgeService : Service() {
     private class ResumeDisconnectedException(val transferId: String, cause: IOException) : IOException("Transfer interrupted", cause)
     private class OfferDisconnectedException : IOException("Windows disconnected before accepting the offer")
     private fun updateQueue() {
-        TransferMeter.queueNames.value = listOfNotNull(retryOffer?.name) + outgoingFiles.map { it.name }
+        TransferMeter.queueItems.value = listOfNotNull(retryOffer?.let { QueuedFileView(it.queueId, it.name) }) + outgoingFiles.map { QueuedFileView(it.queueId, it.name) }
     }
 
     private fun takeQueuedFile(): PendingFile? = synchronized(queueGate) {
@@ -88,7 +90,7 @@ class AirBridgeService : Service() {
         }
         manager.createNotificationChannel(transferChannel)
         val notification: Notification = Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.drawable.ic_stat_airbridge)
             .setContentTitle("AirBridge is active")
             .setContentIntent(openAppFromStatus())
             .setContentText("Discovering trusted devices over Wi-Fi and Bluetooth LE")
@@ -223,6 +225,9 @@ class AirBridgeService : Service() {
                                                 var negotiated = false
                                                 var accepted = false
                                                 var rejected = false
+                                                val previousTimeout = socket.soTimeout
+                                                socket.soTimeout = 130_000
+                                                try {
                                                 while (!accepted && !rejected) {
                                                     val response = try {
                                                         readEncrypted(reader, sessionKey)
@@ -253,6 +258,9 @@ class AirBridgeService : Service() {
                                                             updateNotification("Windows declined file: ${file.name.take(45)}")
                                                         }
                                                     }
+                                                }
+                                                } finally {
+                                                    runCatching { socket.soTimeout = previousTimeout }
                                                 }
                                                 if (accepted) {
                                                     contentResolver.openInputStream(file.uri)?.use { input ->
@@ -604,7 +612,7 @@ class AirBridgeService : Service() {
         val badgeCount = manager.activeNotifications.count { it.notification.channelId == TRANSFER_CHANNEL } + 1
         preferences.edit().putInt("incoming_offer_notification_id", notificationId).apply()
         val notification = Notification.Builder(this, TRANSFER_CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_stat_airbridge)
             .setContentTitle("Incoming file from Windows")
             .setContentText("$name · ${formatTransferSize(size)} · tap to choose where to save")
             .setContentIntent(pending)
@@ -622,6 +630,7 @@ class AirBridgeService : Service() {
             getSharedPreferences("airbridge", MODE_PRIVATE).edit().putString("android_clipboard_last_sent_hash", hash).apply()
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("AirBridge", text))
+            TransferMeter.clipboardPreview.value = text.take(240)
         }
     }
 
@@ -701,7 +710,7 @@ class AirBridgeService : Service() {
     private fun updateNotification(message: String) {
         getSharedPreferences("airbridge", MODE_PRIVATE).edit().putString("connection_status", message).apply()
         val notification = Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.drawable.ic_stat_airbridge)
             .setContentTitle("AirBridge is active")
             .setContentIntent(openAppFromStatus())
             .setContentText(message)
@@ -742,7 +751,7 @@ class AirBridgeService : Service() {
         val open = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val pending = PendingIntent.getActivity(this, eventId.toInt(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this, TRANSFER_CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.drawable.ic_stat_airbridge)
             .setContentTitle(title)
             .setContentText(detail)
             .setStyle(Notification.BigTextStyle().bigText(detail))
@@ -792,15 +801,24 @@ class AirBridgeService : Service() {
             if (!text.isNullOrEmpty() && text.length <= 64 * 1024) {
                 val hash = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 0xff) }
                 getSharedPreferences("airbridge", MODE_PRIVATE).edit().putString("android_clipboard_last_sent_hash", hash).apply()
+                TransferMeter.clipboardPreview.value = text.take(240)
                 outgoingClipboard.offer(text)
             }
         }
         synchronized(queueGate) {
             when (intent?.action) {
                 ACTION_PAUSE_QUEUE -> TransferMeter.queuePaused.value = !TransferMeter.queuePaused.value
+                ACTION_REMOVE_QUEUED -> {
+                    val id = intent.getStringExtra(EXTRA_QUEUE_ID)
+                    if (id != null) {
+                        if (retryOffer?.queueId == id) retryOffer = null
+                        else outgoingFiles.removeIf { it.queueId == id }
+                        updateQueue()
+                    }
+                }
                 ACTION_CLEAR_QUEUE -> {
                     retryOffer = null
-                outgoingFiles.clear()
+                    outgoingFiles.clear()
                     updateQueue()
                 }
             }
@@ -828,7 +846,7 @@ class AirBridgeService : Service() {
         savedReceive.getAndSet(null)?.let(::deleteCheckpoint)
         synchronized(queueGate) {
             retryOffer = null
-                outgoingFiles.clear()
+            outgoingFiles.clear()
             updateQueue()
             TransferMeter.queuePaused.value = false
         }
@@ -854,6 +872,8 @@ class AirBridgeService : Service() {
         const val ACTION_PAUSE_SEND = "app.airbridge.PAUSE_SEND"
         const val ACTION_PAUSE_QUEUE = "app.airbridge.PAUSE_QUEUE"
         const val ACTION_CLEAR_QUEUE = "app.airbridge.CLEAR_QUEUE"
+        const val ACTION_REMOVE_QUEUED = "app.airbridge.REMOVE_QUEUED"
+        const val EXTRA_QUEUE_ID = "queue_id"
         const val ACTION_SEND_FILE = "app.airbridge.SEND_FILE"
         const val EXTRA_FILE_URI = "file_uri"
         const val EXTRA_FILE_NAME = "file_name"
@@ -899,7 +919,8 @@ internal class TransferMeter {
     companion object {
         val connected = androidx.compose.runtime.mutableStateOf(false)
         val live = androidx.compose.runtime.mutableStateOf<Pair<Float,String>?>(null)
-        val queueNames = androidx.compose.runtime.mutableStateOf(emptyList<String>())
+        val queueItems = androidx.compose.runtime.mutableStateOf(emptyList<QueuedFileView>())
+        val clipboardPreview = androidx.compose.runtime.mutableStateOf<String?>(null)
         val canPauseSend = androidx.compose.runtime.mutableStateOf(false)
         val sendPaused = androidx.compose.runtime.mutableStateOf(false)
         val queuePaused = androidx.compose.runtime.mutableStateOf(false)

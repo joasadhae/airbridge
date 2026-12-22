@@ -2,14 +2,14 @@
 
 Send files and clipboard text between a Windows PC and an Android phone over your local Wi-Fi. AirBridge requires no account or hosted server.
 
-## Download AirBridge 0.2.2
+## Download AirBridge 0.2.3
 
-AirBridge 0.2.2 is a prerelease. Download both apps from the same [GitHub release](https://github.com/joasadhae/airbridge/releases/tag/v0.2.2).
+AirBridge 0.2.3 is a prerelease. Download both apps from the same [GitHub release](https://github.com/joasadhae/airbridge/releases/tag/v0.2.3).
 
 | Device | Download | Requirements |
 | --- | --- | --- |
-| Windows | [Windows x64 installer](https://github.com/joasadhae/airbridge/releases/download/v0.2.2/AirBridge-Setup-0.2.2-x64.exe) | 64-bit Windows 10 or 11 |
-| Android | [Signed Android APK](https://github.com/joasadhae/airbridge/releases/download/v0.2.2/AirBridge-0.2.2-android.apk) | Android 8.0 or later |
+| Windows | [Windows x64 installer](https://github.com/joasadhae/airbridge/releases/download/v0.2.3/AirBridge-Setup-0.2.3-x64.exe) | 64-bit Windows 10 or 11 |
+| Android | [Signed Android APK](https://github.com/joasadhae/airbridge/releases/download/v0.2.3/AirBridge-0.2.3-android.apk) | Android 8.0 or later |
 
 Connect both devices to the same trusted Wi-Fi network. No USB cable, Android Studio, or developer tools are needed.
 
@@ -19,14 +19,14 @@ Connect both devices to the same trusted Wi-Fi network. No USB cable, Android St
 
 1. If AirBridge is already running, right-click its system tray icon and select **Quit AirBridge**.
 2. Run the downloaded installer and follow its prompts. The installer includes the .NET desktop runtime and installs for your Windows account.
-3. Open **AirBridge** from the Start menu. After setup, Windows starts it in the background when you sign in. Click the tray icon to open the window. Closing the window keeps AirBridge running, and **Quit AirBridge** stops it.
+3. Open **AirBridge** from the Start menu. By default, Windows starts it in the background when you sign in. Click the tray icon to open the window. By default, closing the window keeps AirBridge running; **Quit AirBridge** stops it. Use **Settings** to change startup, starting minimized, and close-to-tray behavior.
 
-The Windows installer is unsigned, so Windows may show an unknown-publisher warning. Download it from the release above and compare the SHA-256 hash with [SHA256SUMS.txt](https://github.com/joasadhae/airbridge/releases/download/v0.2.2/SHA256SUMS.txt) before running it if you want to verify the download.
+The Windows installer is unsigned, so Windows may show an unknown-publisher warning. Download it from the release above and compare the SHA-256 hash with [SHA256SUMS.txt](https://github.com/joasadhae/airbridge/releases/download/v0.2.3/SHA256SUMS.txt) before running it if you want to verify the download.
 
 To check the installer, open PowerShell in your download folder and run:
 
 ```powershell
-Get-FileHash .\AirBridge-Setup-0.2.2-x64.exe -Algorithm SHA256
+Get-FileHash .\AirBridge-Setup-0.2.3-x64.exe -Algorithm SHA256
 ```
 
 Compare the **Hash** value with the line for that filename in `SHA256SUMS.txt`.
@@ -42,8 +42,8 @@ If you previously installed a development or debug APK, Android may refuse to up
 ## Pair and connect
 
 1. Open **Pairing** in AirBridge on Windows.
-2. Select **Show QR code** in Windows. On Android, open **Home → Scan Windows QR code** and scan it. For manual pairing, select **Use manual code** in Windows, enter the eight digits on Android, and tap **Pair devices**. Both methods expire after two minutes.
-3. On Android, open **Settings → Start background discovery** and allow the requested nearby-device and notification permissions.
+2. Select **Show QR code** in Windows. On Android, open **Pairing → Scan QR**, tap **Scan Windows QR code**, and scan it. For manual pairing, select **Use manual code** in Windows, enter the eight digits on Android, and tap **Pair devices**. Both methods expire after two minutes.
+3. On Android, open **Settings** and enable **Background connectivity**, then allow the requested nearby-device and notification permissions.
 4. Wait for **Connected**. Pairing is saved, so the next connection normally happens automatically while both apps are running and on the same network.
 
 AirBridge pairs one phone with one PC. To pair again or switch phones, select **Reset pairing** on Windows and **Forget Windows** in the Android app's menu, then repeat the steps above.
@@ -58,7 +58,7 @@ Open **Transfers** for the queue and history. Use **Pause sending** on the sendi
 
 ## Share clipboard text
 
-- **Windows to Android:** In Windows **Overview**, **Send copied text to Android** starts enabled. On Android, turn on **Settings → Receive clipboard from PC** to accept incoming text.
+- **Windows to Android:** In Windows **Overview**, **Clipboard sync** starts enabled. On Android, turn on **Settings → Receive clipboard from PC** to accept incoming text.
 - **Android to Windows:** Turn on **Auto-send clipboard text** in Android **Settings**, then return to AirBridge after copying. You can also use **Send current clipboard** or share text to **AirBridge** from another app. Turn on **Receive copied text from Android** on the Windows **Clipboard** page.
 
 Android restricts clipboard reads while another app is in front. Turn off clipboard sharing before copying passwords, recovery codes, or other sensitive text.

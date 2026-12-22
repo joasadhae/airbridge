@@ -13,6 +13,7 @@ AppMutex=Local\AirBridge.Desktop
 OutputDir={#OutputDir}
 OutputBaseFilename=AirBridge-Setup-{#AirBridgeVersion}-x64
 UninstallDisplayIcon={app}\AirBridge.Windows.exe
+SetupIconFile=..\apps\windows\AirBridge.ico
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
