@@ -4,7 +4,7 @@ Send files and clipboard text between a Windows PC and an Android phone over you
 
 ## Download AirBridge 0.2.3
 
-AirBridge 0.2.3 is a prerelease. Download both apps from the same [GitHub release](https://github.com/joasadhae/airbridge/releases/tag/v0.2.3).
+Download both apps from the same [GitHub release](https://github.com/joasadhae/airbridge/releases/tag/v0.2.3).
 
 | Device | Download | Requirements |
 | --- | --- | --- |
@@ -75,7 +75,7 @@ Android restricts clipboard reads while another app is in front. Turn off clipbo
 
 ## Privacy and security
 
-AirBridge sends files and clipboard text over an encrypted local connection between paired devices. Received files live in the chosen folder, where your normal device permissions and backup settings apply. Transfer history can retain filenames and paths. Keep pairing codes private and use a trusted local network. This prerelease's pairing protocol has not been independently audited.
+AirBridge sends files and clipboard text over an encrypted local connection between paired devices. Received files live in the chosen folder, where your normal device permissions and backup settings apply. Transfer history can retain filenames and paths. Keep pairing codes private and use a trusted local network. AirBridge's pairing protocol has not been independently audited.
 
 ## Build from source
 
